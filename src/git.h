@@ -69,7 +69,9 @@ public:
     // Git operations run one at a time, in the order they were asked for.
     void commit(const QStringList &paths, const QString &message, const Callback &callback);
 
-    // All callback results have ok and error
+    // All callback results have ok and error. Pull and sync also name
+    // the entries that conflicted: keptBoth were changed on both sides, and
+    // notDeleted were deleted on one side but changed on the other.
     Q_INVOKABLE void clone(const QString &url, QJSValue callback);
     Q_INVOKABLE void init(QJSValue callback);
     Q_INVOKABLE void pull(QJSValue callback);
@@ -114,6 +116,10 @@ private:
     void doCommit(const QStringList &paths, const QString &message, const Callback &callback);
     void doPull(const Callback &callback);
     void doPush(const Callback &callback);
+    // Merges FETCH_HEAD after a pull that conflicted and was undone
+    void keepBoth(const QVariantMap &failed, const Callback &callback);
+    void mergeFetched(const QStringList &deleted, const Callback &callback);
+    static QStringList mergeArgs(const QString &command);
     QString remoteHost() const;
     QString sshKeyPath() const;
     static Callback jsCallback(QJSValue callback);

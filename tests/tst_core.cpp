@@ -6,6 +6,7 @@
 #include "qrscanner.h"
 #include "pgp.h"
 
+#include <QDirIterator>
 #include <QEventLoop>
 #include <QJSEngine>
 #include <QPainter>
@@ -65,6 +66,80 @@ private:
         process.start(QStringLiteral("git"), args);
         process.waitForFinished(30000);
         return QString::fromUtf8(process.readAllStandardOutput()).trimmed();
+    }
+
+    // Applies changes to a repository, "path=content" writes a file, "-path"
+    // deletes one, "path>target" makes a link, and "commit" commits
+    void change(const QString &dir, const QStringList &changes)
+    {
+        for (const QString &item : changes + (QStringList() << "commit")) {
+            if (item == "commit") {
+                run(dir, QStringList() << "add" << "-A");
+                run(dir, QStringList() << "-c" << "user.name=Test" << "-c" << "user.email=test@example.com"
+                                       << "commit" << "-q" << "-m" << "change");
+            } else if (item.startsWith('-')) {
+                QVERIFY(QFile::remove(dir + '/' + item.mid(1)));
+            } else if (item.contains('>')) {
+                QFile::remove(dir + '/' + item.section('>', 0, 0));
+                QVERIFY(QFile::link(item.section('>', 1), dir + '/' + item.section('>', 0, 0)));
+            } else {
+                const QString path = dir + '/' + item.section('=', 0, 0);
+                QDir().mkpath(QFileInfo(path).path());
+                QFile file(path);
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                file.write(item.section('=', 1).toUtf8());
+            }
+        }
+    }
+
+    // The files of a repository as "path=content", conflict times as TIME
+    QStringList files(const QString &dir)
+    {
+        QStringList list;
+        QDirIterator it(dir, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = QDir(dir).relativeFilePath(it.next());
+            if (path.startsWith(".git/"))
+                continue;
+            QFile file(it.filePath());
+            if (file.open(QIODevice::ReadOnly))
+                list << path + '=' + QString::fromUtf8(file.readAll());
+        }
+        list.sort();
+        return list.replaceInStrings(QRegularExpression("-conflict-\\d{8}-\\d{6}"), "-conflict-TIME");
+    }
+
+    // A phone and a laptop with the same store, and the server between them
+    void makeStores(const QString &dir, const QStringList &content)
+    {
+        run(dir, QStringList() << "init" << "-q" << "--bare" << "remote.git");
+        run(dir, QStringList() << "clone" << "-q" << "remote.git" << "store");
+        change(dir + "/store", content);
+        run(dir + "/store", QStringList() << "push" << "-q" << "--set-upstream" << "origin" << "HEAD");
+        run(dir, QStringList() << "clone" << "-q" << "remote.git" << "laptop");
+    }
+
+    void changeOnLaptop(const QString &dir, const QStringList &changes)
+    {
+        run(dir + "/laptop", QStringList() << "pull" << "-q");
+        change(dir + "/laptop", changes);
+        run(dir + "/laptop", QStringList() << "push" << "-q");
+    }
+
+    void setUpGit(Git &git, const QString &dir)
+    {
+        git.setAuthMode(QStringLiteral("none"));
+        git.setAuthorName(QStringLiteral("Test"));
+        git.setAuthorEmail(QStringLiteral("test@example.com"));
+        git.setStorePath(dir + "/store");
+    }
+
+    // Nothing uncommitted, no rebase or merge under way
+    bool isSettled(const QString &store)
+    {
+        return run(store, QStringList() << "status" << "--porcelain").isEmpty()
+                && !QFileInfo::exists(store + "/.git/rebase-merge") && !QFileInfo::exists(store + "/.git/rebase-apply")
+                && !QFileInfo::exists(store + "/.git/MERGE_HEAD");
     }
 
     QTemporaryDir m_gnupgHome;
@@ -358,18 +433,20 @@ private slots:
         QVERIFY(engine.evaluate("results[0].ok && results[1].ok && !results[1].gitError").toBool());
         QCOMPARE(run(storePath, QStringList() << "status" << "--porcelain"), QString());
 
-        // Both phones change the same entry: the pull is undone, not left half done
+        // Both phones change the same entry: both versions can be decrypted
         r = call(engine, [&](QJSValue cb) { otherStore.save("new", "other\n", "new", cb); });
         r = call(engine, [&](QJSValue cb) { other.sync(cb); });
         QVERIFY(r.value("ok").toBool());
         r = call(engine, [&](QJSValue cb) { store.save("new", "mine\n", "new", cb); });
         r = call(engine, [&](QJSValue cb) { git.sync(cb); });
-        QVERIFY(!r.value("ok").toBool());
-        QVERIFY2(r.value("error").toString().contains("undone"), qPrintable(r.value("error").toString()));
-        QVERIFY(!QFileInfo::exists(storePath + "/.git/rebase-merge"));
-        QVERIFY(!QFileInfo::exists(storePath + "/.git/rebase-apply"));
-        QCOMPARE(run(storePath, QStringList() << "status" << "--porcelain"), QString());
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        QCOMPARE(r.value("keptBoth").toStringList(), QStringList() << "new");
+        const QVariantList copies = store.search("", "new-conflict-", PassStore::FolderFirst, false, true);
+        QCOMPARE(copies.size(), 1);
+        QVERIFY(isSettled(storePath));
         r = call(engine, [&](QJSValue cb) { store.decrypt("new", cb); });
+        QCOMPARE(r.value("text").toString(), QStringLiteral("other\n"));
+        r = call(engine, [&](QJSValue cb) { store.decrypt(copies.first().toMap().value("path").toString(), cb); });
         QCOMPARE(r.value("text").toString(), QStringLiteral("mine\n"));
 
         // Symbolic links could lead out of the store
@@ -387,6 +464,308 @@ private slots:
         QVERIFY(QFile::exists(data.filePath("outside/keep")));
         QVERIFY(!QFile::exists(data.filePath("outside/x.gpg")));
         QFile::remove(storePath + "/evil");
+    }
+
+    void conflicts_data()
+    {
+        QTest::addColumn<QStringList>("server");
+        QTest::addColumn<QStringList>("phone");
+        QTest::addColumn<QStringList>("expected");
+        QTest::addColumn<QStringList>("keptBoth");
+        QTest::addColumn<QStringList>("notDeleted");
+        const QStringList none;
+        // Every store starts with .gpg-id=K, a.gpg=base and b.gpg=base
+        QTest::newRow("both edited")
+                << (QStringList() << "a.gpg=server") << (QStringList() << "a.gpg=phone")
+                << (QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=server" << "b.gpg=base")
+                << (QStringList() << "a") << none;
+        QTest::newRow("edited in several commits")
+                << (QStringList() << "a.gpg=server" << "b.gpg=server")
+                << (QStringList() << "a.gpg=1" << "commit" << "a.gpg=2" << "commit" << "b.gpg=phone" << "c.gpg=new")
+                << (QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=2" << "a.gpg=server"
+                                  << "b-conflict-TIME.gpg=phone" << "b.gpg=server" << "c.gpg=new")
+                << (QStringList() << "a" << "b") << none;
+        QTest::newRow("both added, in a folder with a space and an accent")
+                << (QStringList() << QString::fromUtf8("my caf\u00e9/x.gpg=server"))
+                << (QStringList() << QString::fromUtf8("my caf\u00e9/x.gpg=phone"))
+                << (QStringList() << ".gpg-id=K" << "a.gpg=base" << "b.gpg=base"
+                                  << QString::fromUtf8("my caf\u00e9/x-conflict-TIME.gpg=phone")
+                                  << QString::fromUtf8("my caf\u00e9/x.gpg=server"))
+                << (QStringList() << QString::fromUtf8("my caf\u00e9/x")) << none;
+        QTest::newRow("deleted here")
+                << (QStringList() << "a.gpg=server") << (QStringList() << "-a.gpg")
+                << (QStringList() << ".gpg-id=K" << "a.gpg=server" << "b.gpg=base")
+                << none << (QStringList() << "a");
+        QTest::newRow("deleted on the server")
+                << (QStringList() << "-a.gpg") << (QStringList() << "a.gpg=phone")
+                << (QStringList() << ".gpg-id=K" << "a.gpg=phone" << "b.gpg=base")
+                << none << (QStringList() << "a");
+        QTest::newRow("all at once")
+                << (QStringList() << "a.gpg=server" << "-b.gpg" << "c.gpg=server")
+                << (QStringList() << "-a.gpg" << "b.gpg=phone" << "c.gpg=phone")
+                << (QStringList() << ".gpg-id=K" << "a.gpg=server" << "b.gpg=phone"
+                                  << "c-conflict-TIME.gpg=phone" << "c.gpg=server")
+                << (QStringList() << "c") << (QStringList() << "a" << "b");
+        QTest::newRow("same end result")
+                << (QStringList() << "a.gpg=same") << (QStringList() << "a.gpg=other" << "commit" << "a.gpg=same")
+                << (QStringList() << ".gpg-id=K" << "a.gpg=same" << "b.gpg=base")
+                << none << none;
+    }
+
+    void conflicts()
+    {
+        QFETCH(QStringList, server);
+        QFETCH(QStringList, phone);
+        QFETCH(QStringList, expected);
+        QFETCH(QStringList, keptBoth);
+        QFETCH(QStringList, notDeleted);
+        for (bool rebase : { true, false }) {
+            QTemporaryDir data;
+            QJSEngine engine;
+            JsCallback::setEngine(&engine);
+            const QString store = data.filePath("store");
+            makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base" << "b.gpg=base");
+            Git git(data.path());
+            setUpGit(git, data.path());
+            git.setRebaseOnPull(rebase);
+
+            changeOnLaptop(data.path(), server);
+            change(store, phone);
+            const QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+            QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+            QCOMPARE(files(store), expected);
+            QCOMPARE(r.value("keptBoth").toStringList(), keptBoth);
+            QCOMPARE(r.value("notDeleted").toStringList(), notDeleted);
+            QVERIFY(isSettled(store));
+
+            // The laptop gets the same, and there is nothing left to do
+            run(data.filePath("laptop"), QStringList() << "pull" << "-q");
+            QCOMPARE(files(data.filePath("laptop")), expected);
+            const QString head = run(store, QStringList() << "rev-parse" << "HEAD");
+            QVERIFY(call(engine, [&](QJSValue cb) { git.sync(cb); }).value("ok").toBool());
+            QCOMPARE(run(store, QStringList() << "rev-parse" << "HEAD"), head);
+        }
+    }
+
+    void unsolvedConflicts_data()
+    {
+        QTest::addColumn<QStringList>("server");
+        QTest::addColumn<QStringList>("phone");
+        const QString longName(245, 'x');
+        QTest::newRow("keys changed on the server")
+                << (QStringList() << ".gpg-id=L" << "a.gpg=server" << "b.gpg=server") << (QStringList() << "a.gpg=phone");
+        QTest::newRow("keys changed here")
+                << (QStringList() << "a.gpg=server") << (QStringList() << "sub/.gpg-id=L" << "a.gpg=phone");
+        QTest::newRow("not an entry")
+                << (QStringList() << "a.gpg=server" << "notes=server")
+                << (QStringList() << "a.gpg=phone" << "notes=phone");
+        QTest::newRow("link on the server") << (QStringList() << "a.gpg>/etc/hostname") << (QStringList() << "a.gpg=phone");
+        QTest::newRow("link here") << (QStringList() << "a.gpg=server") << (QStringList() << "a.gpg>/etc/hostname");
+        QTest::newRow("name too long for a copy")
+                << (QStringList() << "a.gpg=server" << longName + ".gpg=server")
+                << (QStringList() << "a.gpg=phone" << longName + ".gpg=phone");
+        QTest::newRow("file against folder")
+                << (QStringList() << "a.gpg=server" << "c.gpg/d.gpg=server")
+                << (QStringList() << "a.gpg=phone" << "c.gpg=phone");
+    }
+
+    // The store stays as it was
+    void unsolvedConflicts()
+    {
+        QFETCH(QStringList, server);
+        QFETCH(QStringList, phone);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base" << "b.gpg=base");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        changeOnLaptop(data.path(), server);
+        change(store, phone);
+        const QStringList before = files(store);
+        const QString head = run(store, QStringList() << "rev-parse" << "HEAD");
+        for (int i = 0; i < 2; ++i) {
+            const QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+            QVERIFY(!r.value("ok").toBool());
+            QVERIFY2(r.value("error").toString().contains("undone"), qPrintable(r.value("error").toString()));
+            QCOMPARE(files(store), before);
+            QCOMPARE(run(store, QStringList() << "rev-parse" << "HEAD"), head);
+            QVERIFY(isSettled(store));
+        }
+    }
+
+    // The conflict is solved but the push fails, then the next sync pushes
+    void conflictThenFailedPush_data()
+    {
+        QTest::addColumn<QStringList>("later");
+        QTest::addColumn<QString>("entry");
+        QTest::newRow("server unchanged") << QStringList() << "a.gpg=server";
+        QTest::newRow("server changed again") << (QStringList() << "a.gpg=later") << "a.gpg=later";
+    }
+
+    void conflictThenFailedPush()
+    {
+        QFETCH(QStringList, later);
+        QFETCH(QString, entry);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+        change(store, QStringList() << "a.gpg=phone");
+
+        run(store, QStringList() << "remote" << "set-url" << "--push" << "origin" << data.filePath("missing"));
+        QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        QVERIFY(!r.value("ok").toBool());
+        QCOMPARE(r.value("keptBoth").toStringList().size(), 1);
+        QVERIFY(isSettled(store));
+
+        run(store, QStringList() << "remote" << "set-url" << "--push" << "origin" << data.filePath("remote.git"));
+        if (!later.isEmpty())
+            changeOnLaptop(data.path(), later);
+        r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        const QStringList expected = QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << entry;
+        QCOMPARE(files(store), expected);
+        run(data.filePath("laptop"), QStringList() << "pull" << "-q");
+        QCOMPARE(files(data.filePath("laptop")), expected);
+    }
+
+    // The app was closed after the copy was made, before the commit
+    void conflictAfterInterruption()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+        change(store, QStringList() << "a.gpg=phone");
+        run(store, QStringList() << "fetch" << "-q");
+        QVERIFY(QFile::copy(store + "/a.gpg", store + "/a-conflict-20260101-000000.gpg"));
+        run(store, QStringList() << "checkout" << "FETCH_HEAD" << "--" << "a.gpg");
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        QVERIFY(files(store).contains("a-conflict-TIME.gpg=phone"));
+        QVERIFY(files(store).contains("a.gpg=server"));
+        QVERIFY(isSettled(store));
+    }
+
+    // An entry saved after its copy was made, before the merge
+    void saveDuringConflict()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+        change(store, QStringList() << "a.gpg=phone");
+        QFile hook(store + "/.git/hooks/post-commit");
+        QDir().mkpath(store + "/.git/hooks");
+        QVERIFY(hook.open(QIODevice::WriteOnly));
+        hook.write("#!/bin/sh\nprintf saved > a.gpg\n");
+        hook.close();
+        QVERIFY(hook.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        QVERIFY(!r.value("ok").toBool());
+        QVERIFY(!r.value("error").toString().contains("undone"));
+        QCOMPARE(r.value("keptBoth").toStringList(), QStringList() << "a");
+        const QStringList expected = QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=saved";
+        QCOMPARE(files(store), expected);
+
+        QVERIFY(hook.remove());
+        QTest::qWait(1100); // Copies are named by the second
+        r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        QVERIFY(files(store).contains("a-conflict-TIME.gpg=saved"));
+        QVERIFY(files(store).contains("a-conflict-TIME.gpg=phone"));
+        QVERIFY(files(store).contains("a.gpg=server"));
+        QVERIFY(isSettled(store));
+    }
+
+    // Without a conflict, a merge that can't be committed leaves other changes alone
+    void failedMergeCommit()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base" << "b.gpg=base");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        git.setRebaseOnPull(false);
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+        change(store, QStringList() << "c.gpg=phone");
+        run(store, QStringList() << "config" << "commit.gpgsign" << "true");
+        run(store, QStringList() << "config" << "gpg.program" << "/bin/false");
+        for (const QString &name : { QStringLiteral("b.gpg"), QStringLiteral("u.gpg") }) {
+            QFile file(store + '/' + name);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("uncommitted");
+        }
+        const QStringList before = files(store);
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.pull(cb); });
+        QVERIFY(!r.value("ok").toBool());
+        QCOMPARE(files(store), before);
+        QVERIFY(!QFileInfo::exists(store + "/.git/MERGE_HEAD"));
+    }
+
+    // A pull of its own, without a branch to follow, then a push
+    void conflictWithoutUpstream()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+        change(store, QStringList() << "a.gpg=phone");
+        run(store, QStringList() << "branch" << "--unset-upstream");
+        QVariantMap r = call(engine, [&](QJSValue cb) { git.pull(cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        QCOMPARE(r.value("keptBoth").toStringList().size(), 1);
+        r = call(engine, [&](QJSValue cb) { git.push(cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=server");
+    }
+
+    // A commit asked for during a sync waits until the conflict is solved
+    void commitAfterConflict()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+        change(store, QStringList() << "a.gpg=phone");
+        engine.globalObject().setProperty("results", engine.newArray());
+        const QJSValue collect = engine.evaluate("(function(r) { results.push(r); })");
+        git.sync(collect);
+        QFile added(store + "/c.gpg");
+        QVERIFY(added.open(QIODevice::WriteOnly));
+        added.write("new");
+        added.close();
+        git.commit(QStringList() << "c.gpg", "Add c", collect);
+        QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 2, 30000);
+        QVERIFY(engine.evaluate("results[0].ok && results[1].ok").toBool());
+        QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=server"
+                                             << "c.gpg=new");
+        QVERIFY(isSettled(store));
     }
 
     void moveReencrypts()

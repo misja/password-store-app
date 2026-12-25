@@ -116,10 +116,27 @@ ApplicationWindow {
         return { uri: "", message: message }
     }
 
+    // What a pull did about conflicting entries, empty if there were none.
+    // Short, a notice has one line
+    function conflictText(result) {
+        function names(entries) {
+            return entries.length === 1 ? entries[0] : qsTr("%n entries", "", entries.length)
+        }
+        if (result.keptBoth && result.keptBoth.length > 0)
+            return qsTr("Kept both versions of %1").arg(names(result.keptBoth))
+        if (result.notDeleted && result.notDeleted.length > 0)
+            return qsTr("Changed, so not deleted: %1").arg(names(result.notDeleted))
+        return ""
+    }
+
     function gitResult(doneText) {
         return function(result) {
+            var conflicts = conflictText(result)
+            if (conflicts.length > 0)
+                notify(conflicts)
             if (result.ok) {
-                notify(doneText)
+                if (conflicts.length === 0)
+                    notify(doneText)
             } else {
                 if (git.authMode === "password")
                     git.forgetPassword()

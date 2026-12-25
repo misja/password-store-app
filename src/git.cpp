@@ -6,8 +6,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -36,6 +38,37 @@ QString errorText(const QString &output)
     while (lines.size() > 4)
         lines.removeFirst();
     return lines.join(QLatin1Char('\n')).trimmed();
+}
+
+// Entries that conflict between two sides, without .gpg
+struct Conflicts
+{
+    QStringList changed; // On both sides
+    QStringList deleted; // On one side, and changed on the other
+};
+
+// Reads the output of git merge-tree -z, false if anything but regular
+// files of entries conflicts
+bool parseConflicts(const QString &output, Conflicts *conflicts)
+{
+    const QRegularExpression entry(QStringLiteral("^100(?:644|755) [0-9a-f]+ ([123])\t(.+)\\.gpg$"),
+                                   QRegularExpression::DotMatchesEverythingOption);
+    QMap<QString, QString> stages;
+    // The first record is the merged tree
+    for (const QString &record : output.split(QChar(0), QString::SkipEmptyParts).mid(1)) {
+        const QRegularExpressionMatch match = entry.match(record);
+        if (!match.hasMatch() || match.captured(2).contains(QChar(QChar::ReplacementCharacter)))
+            return false;
+        stages[match.captured(2)] += match.captured(1);
+    }
+    for (auto it = stages.constBegin(); it != stages.constEnd(); ++it) {
+        // 1 is the common version, 2 is ours and 3 is theirs
+        if (it.value().endsWith(QLatin1String("23")))
+            conflicts->changed << it.key();
+        else
+            conflicts->deleted << it.key();
+    }
+    return !stages.isEmpty();
 }
 
 // Host of an URL or of scp-like [user@]host:path
@@ -276,7 +309,9 @@ void Git::run(const QString &program, const QStringList &args, const QString &wo
     };
     connect(process, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
             this, [process, done](int exitCode, QProcess::ExitStatus status) {
-        const QString output = QString::fromUtf8(process->readAll());
+        // With its size, or Qt stops at the first NUL
+        const QByteArray bytes = process->readAll();
+        const QString output = QString::fromUtf8(bytes.constData(), bytes.size());
         done(status == QProcess::NormalExit ? exitCode : -1, output);
     });
     connect(process, &QProcess::errorOccurred, this, [process, program, done](QProcess::ProcessError error) {
@@ -466,15 +501,129 @@ void Git::doPull(const Callback &callback)
                 callback(failed);
                 return;
             }
-            runGit(abort, [this, callback, failed](int, const QString &) {
+            runGit(abort, [this, callback, failed](int exitCode, const QString &) {
                 emit storeChanged();
                 QVariantMap map = failed;
                 map.insert(QStringLiteral("error"),
                            tr("Changes on the server conflict with yours, the pull was undone:\n%1")
                                .arg(failed.value(QStringLiteral("error")).toString()));
-                callback(map);
+                if (exitCode != 0)
+                    callback(map);
+                else
+                    keepBoth(map, callback);
             });
         }, QString(), remoteHost());
+    });
+}
+
+// Encrypted entries can't be merged. Where both sides changed one, this
+// side's version is first committed under a name of its own, then the merge
+// takes the server's. Of an entry deleted on one side the changed version stays.
+void Git::keepBoth(const QVariantMap &failed, const Callback &callback)
+{
+    // This side's versions may be encrypted for keys that were removed from
+    // the store, or not for ones that were added
+    runGit(QStringList() << QStringLiteral("diff") << QStringLiteral("--name-only") << QStringLiteral("--no-renames")
+                         << QStringLiteral("-z") << QStringLiteral("HEAD") << QStringLiteral("FETCH_HEAD"),
+           [this, failed, callback](int exitCode, const QString &output) {
+        if (exitCode != 0) {
+            callback(failed);
+            return;
+        }
+        for (const QString &path : output.split(QChar(0))) {
+            if (QFileInfo(path).fileName() == QLatin1String(".gpg-id")) {
+                QVariantMap map = failed;
+                map.insert(QStringLiteral("error"),
+                           tr("Entries and the store's keys both changed, the pull was undone. "
+                              "Merge the changes on a computer."));
+                callback(map);
+                return;
+            }
+        }
+        // Exits with 1 if there are conflicts
+        runGit(mergeArgs(QStringLiteral("merge-tree"))
+                       << QStringLiteral("--write-tree") << QStringLiteral("--no-messages") << QStringLiteral("-z")
+                       << QStringLiteral("HEAD") << QStringLiteral("FETCH_HEAD"),
+               [this, failed, callback](int exitCode, const QString &output) {
+            Conflicts conflicts;
+            if (exitCode != 0 && (exitCode != 1 || !parseConflicts(output, &conflicts))) {
+                callback(failed);
+                return;
+            }
+            const QString copyEnd = QDateTime::currentDateTime().toString(QStringLiteral("'-conflict-'yyyyMMdd-HHmmss"))
+                    + QStringLiteral(".gpg");
+            const QDir store(m_storePath);
+            QStringList copies;
+            for (const QString &name : conflicts.changed) {
+                if (!QFile::copy(store.filePath(name + QStringLiteral(".gpg")), store.filePath(name + copyEnd))) {
+                    for (const QString &copy : copies)
+                        QFile::remove(store.filePath(copy));
+                    callback(failed);
+                    return;
+                }
+                copies << name + copyEnd;
+            }
+
+            const Callback done = [this, callback, conflicts](const QVariantMap &merged) {
+                emit storeChanged();
+                QVariantMap map = merged;
+                map.insert(QStringLiteral("keptBoth"), conflicts.changed);
+                if (merged.value(QStringLiteral("ok")).toBool())
+                    map.insert(QStringLiteral("notDeleted"), conflicts.deleted);
+                callback(map);
+            };
+            if (copies.isEmpty()) {
+                mergeFetched(conflicts.deleted, done);
+                return;
+            }
+            doCommit(copies, tr("Keep both versions of conflicting entries"),
+                     [this, conflicts, done](const QVariantMap &committed) {
+                if (committed.value(QStringLiteral("ok")).toBool())
+                    mergeFetched(conflicts.deleted, done);
+                else
+                    done(committed);
+            });
+        });
+    });
+}
+
+QStringList Git::mergeArgs(const QString &command)
+{
+    // Without renames both commands see the same conflicts, and git must not
+    // take an encrypted file for text and mix two of them
+    return QStringList() << QStringLiteral("-c") << QStringLiteral("merge.renames=false")
+                         << QStringLiteral("-c") << QStringLiteral("merge.default=binary") << command;
+}
+
+void Git::mergeFetched(const QStringList &deleted, const Callback &callback)
+{
+    // git refuses to overwrite an entry saved in the meantime
+    runGit(mergeArgs(QStringLiteral("merge")) << QStringLiteral("--no-edit") << QStringLiteral("-X")
+                                              << QStringLiteral("theirs") << QStringLiteral("FETCH_HEAD"),
+           [this, deleted, callback](int exitCode, const QString &output) {
+        if (exitCode == 0 || !QFileInfo(m_storePath + QStringLiteral("/.git/MERGE_HEAD")).exists()) {
+            callback(result(exitCode, output));
+            return;
+        }
+        const Callback abort = [this, callback](const QVariantMap &failed) {
+            runGit(QStringList() << QStringLiteral("merge") << QStringLiteral("--abort"),
+                   [callback, failed](int, const QString &) { callback(failed); });
+        };
+        // Not a conflict, and adding no paths would add the whole store
+        if (deleted.isEmpty()) {
+            abort(result(exitCode, output));
+            return;
+        }
+        // The merge left the changed versions of these in place
+        QStringList paths;
+        for (const QString &name : deleted)
+            paths << name + QStringLiteral(".gpg");
+        doCommit(paths, tr("Merge changes from the server"), [callback, abort](const QVariantMap &committed) {
+            if (committed.value(QStringLiteral("ok")).toBool())
+                callback(committed);
+            else
+                abort(committed);
+        });
     });
 }
 
@@ -515,10 +664,16 @@ void Git::sync(QJSValue callback)
                     return;
                 }
                 doPull([this, done](const QVariantMap &pulled) {
-                    if (!pulled.value(QStringLiteral("ok")).toBool())
+                    if (!pulled.value(QStringLiteral("ok")).toBool()) {
                         done(pulled);
-                    else
-                        doPush(done);
+                        return;
+                    }
+                    doPush([done, pulled](const QVariantMap &pushed) {
+                        QVariantMap map = pushed;
+                        map.insert(QStringLiteral("keptBoth"), pulled.value(QStringLiteral("keptBoth")));
+                        map.insert(QStringLiteral("notDeleted"), pulled.value(QStringLiteral("notDeleted")));
+                        done(map);
+                    });
                 });
             });
         });
