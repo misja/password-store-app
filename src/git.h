@@ -37,6 +37,7 @@ class Git : public QObject
 
 public:
     typedef std::function<void(const QVariantMap &result)> Callback;
+    typedef std::function<QString()> Change;
 
     Git(const QString &dataDir, QObject *parent = nullptr);
 
@@ -68,6 +69,12 @@ public:
     // Stages paths and commits them, does nothing outside a git repository.
     // Git operations run one at a time, in the order they were asked for.
     void commit(const QStringList &paths, const QString &message, const Callback &callback);
+    // Commits paths as they are, then runs change and commits again, without
+    // another operation in between. All that change removes is in the history.
+    // change returns an error if it did nothing. Result also: gitError, when
+    // only the last commit failed.
+    void commitChange(const QStringList &paths, const Change &change, const QString &message,
+                      const Callback &callback);
 
     // All callback results have ok and error. Pull and sync also name
     // the entries that conflicted: keptBoth were changed on both sides, and
@@ -80,6 +87,8 @@ public:
     Q_INVOKABLE void commit(const QStringList &paths, const QString &message, QJSValue callback);
     // Result: entries [{hash, author, time, message}]
     Q_INVOKABLE void log(QJSValue callback);
+    // When a file with the content of blob was first committed. Result: time
+    Q_INVOKABLE void firstCommitted(const QString &blob, QJSValue callback);
     Q_INVOKABLE void setRemoteUrl(const QString &url, QJSValue callback);
     Q_INVOKABLE void setPassword(const QString &password);
     Q_INVOKABLE void forgetPassword();

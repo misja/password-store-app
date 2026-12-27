@@ -10,6 +10,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QTextStream>
 
@@ -21,6 +22,27 @@ namespace {
 
 const QString Extension = QStringLiteral(".gpg");
 const QString GpgId = QStringLiteral(".gpg-id");
+// What Git adds to the name of a copy, more than once for a copy of a copy
+const QString CopyEnd = QStringLiteral("(?:-conflict-\\d{8}-\\d{6})");
+
+bool isRegularFile(const QString &file)
+{
+    const QFileInfo info(file);
+    return info.isFile() && !info.isSymLink();
+}
+
+// Like git hash-object
+QString blobOf(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    const QByteArray content = file.readAll();
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    hash.addData("blob " + QByteArray::number(content.size()) + '\0');
+    hash.addData(content);
+    return QString::fromLatin1(hash.result().toHex());
+}
 
 QVariantMap failure(const QString &error)
 {
@@ -85,6 +107,7 @@ PassStore::PassStore(const QString &defaultRootPath, Pgp *pgp, Git *git, QObject
     , m_pgp(pgp)
     , m_git(git)
     , m_revision(0)
+    , m_conflictedRevision(-1)
 {
     m_git->setStorePath(m_rootPath);
     connect(m_git, &Git::storeChanged, this, &PassStore::refresh);
@@ -296,6 +319,66 @@ QVariantList PassStore::search(const QString &dir, const QString &query, int sor
     return items;
 }
 
+QString PassStore::entryOfVersion(const QString &path) const
+{
+    // The shortest name there is, a copy can have copies
+    const QRegularExpression end(CopyEnd + QStringLiteral("+$"));
+    const QRegularExpression one(CopyEnd);
+    int length = end.match(path).capturedStart();
+    while (length >= 0 && length < path.length()) {
+        if (isRegularFile(entryFile(path.left(length))))
+            return path.left(length);
+        length = one.match(path, length).capturedEnd();
+    }
+    return path;
+}
+
+QVariantList PassStore::versions(const QString &path) const
+{
+    const QString entry = entryOfVersion(path);
+    const QString name = nameOf(entry);
+    const bool exists = isRegularFile(entryFile(entry));
+    const QRegularExpression end(QLatin1Char('^') + CopyEnd + QStringLiteral("+\\.gpg$"));
+    QStringList paths;
+    const QDir::Filters filters = QDir::Files | QDir::Hidden | QDir::NoSymLinks;
+    for (const QString &file : QDir(absolute(folderOf(entry))).entryList(filters)) {
+        if (exists && file.startsWith(name) && end.match(file.mid(name.length())).hasMatch())
+            paths << join(folderOf(entry), file.left(file.length() - Extension.length()));
+    }
+    paths.sort();
+    paths.prepend(entry);
+    QVariantList versions;
+    for (const QString &version : paths) {
+        QVariantMap map;
+        map.insert(QStringLiteral("path"), version);
+        map.insert(QStringLiteral("blob"), blobOf(entryFile(version)));
+        versions << map;
+    }
+    return versions;
+}
+
+QStringList PassStore::conflicted() const
+{
+    if (m_conflictedRevision == m_revision)
+        return m_conflicted;
+    m_conflictedRevision = m_revision;
+    m_conflicted.clear();
+    const QRegularExpression copy(CopyEnd + QStringLiteral("\\.gpg$"));
+    QDirIterator it(m_rootPath, QStringList() << QStringLiteral("*-conflict-*.gpg"), QDir::Files | QDir::NoSymLinks,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        QString path = it.next().mid(m_rootPath.length() + 1);
+        if (!copy.match(path).hasMatch())
+            continue;
+        path.chop(Extension.length());
+        const QString entry = entryOfVersion(path);
+        if (entry != path && !m_conflicted.contains(entry))
+            m_conflicted << entry;
+    }
+    m_conflicted.sort();
+    return m_conflicted;
+}
+
 QStringList PassStore::folders() const
 {
     QStringList result;
@@ -380,6 +463,40 @@ void PassStore::decrypt(const QString &path, QJSValue callback)
     m_pgp->decrypt(entryFile(path), [callback](const QVariantMap &result) {
         JsCallback::call(callback, result);
     });
+}
+
+void PassStore::chooseVersion(const QString &path, const QVariantList &versions, QJSValue callback)
+{
+    QStringList paths;
+    for (const QVariant &version : versions)
+        paths << version.toMap().value(QStringLiteral("path")).toString();
+    const QString entry = paths.value(0);
+    QString error = validatePath(entry);
+    if (error.isEmpty() && !paths.contains(path))
+        error = tr("%1 is not a version of %2").arg(path, entry);
+    if (!error.isEmpty()) {
+        JsCallback::call(callback, failure(error));
+        return;
+    }
+
+    const Git::Change change = [this, path, versions, paths, entry]() {
+        if (this->versions(entry) != versions)
+            return tr("The versions of %1 have changed").arg(entry);
+        if (path != entry && ::rename(QFile::encodeName(entryFile(path)).constData(),
+                                      QFile::encodeName(entryFile(entry)).constData()) != 0)
+            return tr("Could not replace %1").arg(entry);
+        for (const QString &copy : paths.mid(1)) {
+            QFile::remove(entryFile(copy));
+            forgetUsed(copy);
+        }
+        refresh();
+        return QString();
+    };
+    QStringList files;
+    for (const QString &version : paths)
+        files << version + Extension;
+    m_git->commitChange(files, change, tr("Choose a version of %1.").arg(entry),
+                        [callback](const QVariantMap &result) { JsCallback::call(callback, result); });
 }
 
 void PassStore::commit(const QStringList &paths, const QString &message, QJSValue callback)

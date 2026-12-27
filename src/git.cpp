@@ -437,6 +437,36 @@ void Git::commit(const QStringList &paths, const QString &message, QJSValue call
     commit(paths, message, jsCallback(callback));
 }
 
+void Git::commitChange(const QStringList &paths, const Change &change, const QString &message,
+                       const Callback &callback)
+{
+    enqueue([this, paths, change, message](const Callback &done) {
+        doCommit(paths, tr("Save uncommitted changes"),
+                 [this, paths, change, message, done](const QVariantMap &saved) {
+            if (!saved.value(QStringLiteral("ok")).toBool()) {
+                done(saved);
+                return;
+            }
+            const QString error = change();
+            if (!error.isEmpty()) {
+                QVariantMap map;
+                map.insert(QStringLiteral("ok"), false);
+                map.insert(QStringLiteral("error"), error);
+                done(map);
+                return;
+            }
+            doCommit(paths, message, [done](const QVariantMap &committed) {
+                // The change itself is done, only report the commit failing
+                QVariantMap map;
+                map.insert(QStringLiteral("ok"), true);
+                if (!committed.value(QStringLiteral("ok")).toBool())
+                    map.insert(QStringLiteral("gitError"), committed.value(QStringLiteral("error")));
+                done(map);
+            });
+        });
+    }, callback);
+}
+
 void Git::doCommit(const QStringList &paths, const QString &message, const Callback &callback)
 {
     if (!isRepo()) {
@@ -458,7 +488,8 @@ void Git::doCommit(const QStringList &paths, const QString &message, const Callb
                [callback](int exitCode, const QString &output) {
             // Nothing staged isn't an error
             if (exitCode == 1 && (output.contains(QLatin1String("nothing to commit"))
-                                  || output.contains(QLatin1String("nothing added to commit"))))
+                                  || output.contains(QLatin1String("nothing added to commit"))
+                                  || output.contains(QLatin1String("no changes added to commit"))))
                 exitCode = 0;
             QVariantMap map = result(exitCode, output);
             if (output.contains(QLatin1String("Author identity unknown")))
@@ -676,6 +707,21 @@ void Git::sync(QJSValue callback)
                     });
                 });
             });
+        });
+    }, jsCallback(callback));
+}
+
+void Git::firstCommitted(const QString &blob, QJSValue callback)
+{
+    enqueue([this, blob](const Callback &done) {
+        runGit(QStringList() << QStringLiteral("log") << QStringLiteral("--format=%at")
+                             << QStringLiteral("--find-object=") + blob,
+               [done](int exitCode, const QString &output) {
+            QVariantMap map = result(exitCode, output);
+            const QString oldest = output.trimmed().section(QLatin1Char('\n'), -1);
+            if (exitCode == 0 && !oldest.isEmpty())
+                map.insert(QStringLiteral("time"), QDateTime::fromMSecsSinceEpoch(oldest.toLongLong() * 1000));
+            done(map);
         });
     }, jsCallback(callback));
 }

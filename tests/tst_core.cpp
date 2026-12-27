@@ -70,9 +70,9 @@ private:
 
     // Applies changes to a repository, "path=content" writes a file, "-path"
     // deletes one, "path>target" makes a link, and "commit" commits
-    void change(const QString &dir, const QStringList &changes)
+    void write(const QString &dir, const QStringList &changes)
     {
-        for (const QString &item : changes + (QStringList() << "commit")) {
+        for (const QString &item : changes) {
             if (item == "commit") {
                 run(dir, QStringList() << "add" << "-A");
                 run(dir, QStringList() << "-c" << "user.name=Test" << "-c" << "user.email=test@example.com"
@@ -90,6 +90,11 @@ private:
                 file.write(item.section('=', 1).toUtf8());
             }
         }
+    }
+
+    void change(const QString &dir, const QStringList &changes)
+    {
+        write(dir, changes + (QStringList() << "commit"));
     }
 
     // The files of a repository as "path=content", conflict times as TIME
@@ -766,6 +771,260 @@ private slots:
         QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=server"
                                              << "c.gpg=new");
         QVERIFY(isSettled(store));
+    }
+
+    void versions()
+    {
+        QTemporaryDir data;
+        Pgp pgp(data.filePath("keys"));
+        Git git(data.path());
+        PassStore store(data.filePath("store"), &pgp, &git);
+        const QString t1 = QStringLiteral("-conflict-20260101-000000");
+        const QString t2 = QStringLiteral("-conflict-20260102-000000");
+        write(data.filePath("store"), QStringList() << "a.gpg=1" << "a" + t1 + ".gpg=2" << "a" + t1 + t2 + ".gpg=3"
+              << "a" + t2 + ".gpg>/etc/hostname" << "ab" + t1 + ".gpg=no entry" << "a-conflict-1.gpg=other name"
+              << "f[1]/b c.gpg=1" << "f[1]/b c" + t1 + ".gpg=2" << "f[1]/b.gpg=1" << "lone" + t1 + ".gpg=1"
+              << "lone" + t1 + t2 + ".gpg=2" << "link.gpg>/etc/hostname" << "link" + t1 + ".gpg=1");
+        store.refresh();
+        QCOMPARE(store.conflicted(), QStringList() << "a" << "f[1]/b c" << "lone" + t1);
+
+        const auto paths = [&](const QString &path) {
+            QStringList list;
+            for (const QVariant &version : store.versions(path))
+                list << version.toMap().value("path").toString();
+            return list;
+        };
+        const QStringList all = QStringList() << "a" << "a" + t1 << "a" + t1 + t2;
+        for (const QString &version : all)
+            QCOMPARE(paths(version), all);
+        QCOMPARE(paths("f[1]/b c" + t1), QStringList() << "f[1]/b c" << "f[1]/b c" + t1);
+        QCOMPARE(paths("f[1]/b"), QStringList() << "f[1]/b");
+        // Without the entry, a copy is an entry of its own
+        for (const QString &path : { QStringLiteral("ab"), "ab" + t1, QStringLiteral("link"), "link" + t1 })
+            QCOMPARE(paths(path), QStringList() << path);
+        // git hash-object of "1"
+        QCOMPARE(store.versions("a").first().toMap().value("blob").toString(),
+                 QStringLiteral("56a6051ca2b02b04ef92d5150c9ef600403cb1de"));
+    }
+
+    void chooseVersion_data()
+    {
+        QTest::addColumn<int>("chosen");
+        QTest::addColumn<QString>("content");
+        QTest::addColumn<bool>("pushFails");
+        QTest::newRow("the entry") << 0 << "a.gpg=server" << false;
+        QTest::newRow("a copy") << 1 << "a.gpg=phone" << false;
+        QTest::newRow("another copy") << 2 << "a.gpg=older" << false;
+        QTest::newRow("a copy, and the push fails first") << 1 << "a.gpg=phone" << true;
+    }
+
+    void chooseVersion()
+    {
+        QFETCH(int, chosen);
+        QFETCH(QString, content);
+        QFETCH(bool, pushFails);
+        for (bool rebase : { true, false }) {
+            QTemporaryDir data;
+            QJSEngine engine;
+            JsCallback::setEngine(&engine);
+            const QString path = data.filePath("store");
+            makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+            Pgp pgp(data.filePath("keys"));
+            Git git(data.path());
+            PassStore store(path, &pgp, &git);
+            setUpGit(git, data.path());
+            git.setRebaseOnPull(rebase);
+            changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+            change(path, QStringList() << "a.gpg=phone");
+            QVERIFY(call(engine, [&](QJSValue cb) { git.sync(cb); }).value("ok").toBool());
+            // Not committed, as after a commit that failed
+            write(path, QStringList() << "a-conflict-99990101-000000.gpg=older");
+            const QVariantList versions = store.versions("a");
+            QCOMPARE(versions.size(), 3);
+
+            const int commits = run(path, QStringList() << "rev-list" << "--count" << "HEAD").toInt();
+            const QString version = versions.at(chosen).toMap().value("path").toString();
+            QVariantMap r = call(engine, [&](QJSValue cb) { store.chooseVersion(version, versions, cb); });
+            QVERIFY2(r.value("ok").toBool() && !r.contains("gitError"), qPrintable(r.value("error").toString()));
+            const QStringList expected = QStringList() << ".gpg-id=K" << content;
+            QCOMPARE(files(path), expected);
+            QVERIFY(store.conflicted().isEmpty());
+            QVERIFY(isSettled(path));
+            // One for the uncommitted copy, one for the choice, and all
+            // versions are in the history
+            QCOMPARE(run(path, QStringList() << "rev-list" << "--count" << "HEAD").toInt(), commits + 2);
+            for (const QVariant &v : versions) {
+                QVERIFY(!run(path, QStringList() << "log" << "--format=%H" << "--find-object="
+                                   + v.toMap().value("blob").toString()).isEmpty());
+            }
+
+            // Another entry changes on the server before the choice is there
+            if (pushFails) {
+                run(path, QStringList() << "remote" << "set-url" << "--push" << "origin" << data.filePath("missing"));
+                QVERIFY(!call(engine, [&](QJSValue cb) { git.sync(cb); }).value("ok").toBool());
+                run(path, QStringList() << "remote" << "set-url" << "--push" << "origin" << data.filePath("remote.git"));
+            }
+            changeOnLaptop(data.path(), QStringList() << "b.gpg=new");
+            r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+            QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+            run(data.filePath("laptop"), QStringList() << "pull" << "-q");
+            QCOMPARE(files(path), expected + (QStringList() << "b.gpg=new"));
+            QCOMPARE(files(data.filePath("laptop")), files(path));
+        }
+    }
+
+    // With all versions committed, the choice is one commit of its own
+    void chooseVersionOnly()
+    {
+        for (bool otherChanged : { false, true }) {
+            QTemporaryDir data;
+            QJSEngine engine;
+            JsCallback::setEngine(&engine);
+            const QString path = data.filePath("store");
+            const QString copy = QStringLiteral("a-conflict-20260101-000000");
+            makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=server" << copy + ".gpg=phone" << "b.gpg=base");
+            Pgp pgp(data.filePath("keys"));
+            Git git(data.path());
+            PassStore store(path, &pgp, &git);
+            setUpGit(git, data.path());
+            if (otherChanged)
+                write(path, QStringList() << "b.gpg=not committed");
+            const QVariantMap r = call(engine, [&](QJSValue cb) { store.chooseVersion(copy, store.versions("a"), cb); });
+            QVERIFY2(r.value("ok").toBool() && !r.contains("gitError"), qPrintable(r.value("error").toString()));
+            QCOMPARE(files(path), QStringList() << ".gpg-id=K" << "a.gpg=phone"
+                                                << (otherChanged ? "b.gpg=not committed" : "b.gpg=base"));
+            QCOMPARE(run(path, QStringList() << "rev-list" << "--count" << "HEAD"), QStringLiteral("2"));
+            QCOMPARE(run(path, QStringList() << "status" << "--porcelain"),
+                     otherChanged ? QStringLiteral("M b.gpg") : QString());
+        }
+    }
+
+    // The files are as they were
+    void chooseVersionRefused_data()
+    {
+        QTest::addColumn<QStringList>("changes");
+        QTest::addColumn<QString>("chosen");
+        QTest::addColumn<bool>("author");
+        QTest::addColumn<QString>("error");
+        const QString copy = QStringLiteral("a-conflict-20260101-000000");
+        const QString changed = QStringLiteral("have changed");
+        QTest::newRow("entry changed") << (QStringList() << "a.gpg=new") << copy << true << changed;
+        QTest::newRow("copy changed") << (QStringList() << copy + ".gpg=new") << "a" << true << changed;
+        QTest::newRow("copy gone") << (QStringList() << "-" + copy + ".gpg") << copy << true << changed;
+        QTest::newRow("entry gone") << (QStringList() << "-a.gpg") << copy << true << changed;
+        QTest::newRow("copy added") << (QStringList() << "a-conflict-20260102-000000.gpg=new") << copy << true
+                                      << changed;
+        QTest::newRow("copy is a link now") << (QStringList() << copy + ".gpg>/etc/hostname") << copy << true << changed;
+        QTest::newRow("not a version") << QStringList() << "b" << true << "is not a version";
+        QTest::newRow("no author to commit with") << (QStringList() << "a.gpg=server") << copy << false
+                                                  << "Set the git author";
+    }
+
+    void chooseVersionRefused()
+    {
+        QFETCH(QStringList, changes);
+        QFETCH(QString, chosen);
+        QFETCH(bool, author);
+        QFETCH(QString, error);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base" << "b.gpg=base");
+        Pgp pgp(data.filePath("keys"));
+        Git git(data.path());
+        PassStore store(path, &pgp, &git);
+        setUpGit(git, data.path());
+        change(path, QStringList() << "a-conflict-20260101-000000.gpg=phone");
+        if (!author) {
+            git.setAuthorName(QString());
+            git.setAuthorEmail(QString());
+            run(path, QStringList() << "config" << "user.useConfigOnly" << "true");
+            write(path, changes);
+        }
+        const QVariantList versions = store.versions("a");
+        if (author)
+            write(path, changes);
+        const QStringList before = files(path);
+        const QVariantMap r = call(engine, [&](QJSValue cb) { store.chooseVersion(chosen, versions, cb); });
+        QVERIFY(!r.value("ok").toBool());
+        QVERIFY2(r.value("error").toString().contains(error), qPrintable(r.value("error").toString()));
+        QCOMPARE(files(path), before);
+    }
+
+    // A pull that conflicts would undo a choice made while it runs
+    void chooseVersionDuringSync()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base" << "b.gpg=base"
+                                              << "b-conflict-20260101-000000.gpg=copy");
+        Pgp pgp(data.filePath("keys"));
+        Git git(data.path());
+        PassStore store(path, &pgp, &git);
+        setUpGit(git, data.path());
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+        change(path, QStringList() << "a.gpg=phone");
+        engine.globalObject().setProperty("results", engine.newArray());
+        const QJSValue collect = engine.evaluate("(function(r) { results.push(r); })");
+        git.sync(collect);
+        store.chooseVersion("b-conflict-20260101-000000", store.versions("b"), collect);
+        QVERIFY(files(path).contains("b.gpg=base"));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 2, 30000);
+        QVERIFY(engine.evaluate("results[0].ok && results[1].ok && !results[1].gitError").toBool());
+        QCOMPARE(files(path), QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=server"
+                                            << "b.gpg=copy");
+        QVERIFY(isSettled(path));
+    }
+
+    // Two devices choose differently: the copy wins
+    void chooseVersionTwice()
+    {
+        for (bool rebase : { true, false }) {
+            QTemporaryDir data;
+            QJSEngine engine;
+            JsCallback::setEngine(&engine);
+            const QString path = data.filePath("store");
+            const QString copy = QStringLiteral("a-conflict-20260101-000000");
+            makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=server" << copy + ".gpg=phone");
+            Pgp pgp(data.filePath("keys"));
+            Git git(data.path());
+            PassStore store(path, &pgp, &git);
+            setUpGit(git, data.path());
+            git.setRebaseOnPull(rebase);
+            changeOnLaptop(data.path(), QStringList() << "-" + copy + ".gpg" << "a.gpg=phone");
+            QVERIFY(call(engine, [&](QJSValue cb) { store.chooseVersion("a", store.versions("a"), cb); })
+                    .value("ok").toBool());
+            const QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+            QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+            QCOMPARE(files(path), QStringList() << ".gpg-id=K" << "a.gpg=phone");
+            QVERIFY(isSettled(path));
+        }
+    }
+
+    void firstCommitted()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << "x/a.gpg=base");
+        Pgp pgp(data.filePath("keys"));
+        Git git(data.path());
+        PassStore store(path, &pgp, &git);
+        setUpGit(git, data.path());
+        const QStringList test = QStringList() << "-c" << "user.name=Test" << "-c" << "user.email=test@example.com";
+        write(path, QStringList() << "x/a.gpg=new");
+        run(path, test + (QStringList() << "commit" << "-q" << "-a" << "-m" << "edit" << "--date=1700000000 +0000"));
+        run(path, QStringList() << "mv" << "x" << "y");
+        run(path, test + (QStringList() << "commit" << "-q" << "-m" << "move" << "--date=1710000000 +0000"));
+        const QString blob = store.versions("y/a").first().toMap().value("blob").toString();
+        QVariantMap r = call(engine, [&](QJSValue cb) { git.firstCommitted(blob, cb); });
+        QCOMPARE(r.value("time").toDateTime().toMSecsSinceEpoch(), qint64(1700000000000));
+        r = call(engine, [&](QJSValue cb) { git.firstCommitted(QString(40, '1'), cb); });
+        QVERIFY(!r.contains("time"));
     }
 
     void moveReencrypts()

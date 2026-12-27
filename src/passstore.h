@@ -21,6 +21,8 @@ class PassStore : public QObject
     Q_PROPERTY(QString defaultRootPath READ defaultRootPath CONSTANT)
     Q_PROPERTY(bool initialized READ initialized NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed)
+    // Entries a conflict left more than one version of
+    Q_PROPERTY(QStringList conflicted READ conflicted NOTIFY changed)
 
 public:
     enum SortOrder {
@@ -40,6 +42,7 @@ public:
     bool initialized() const;
     // Bumped whenever entries change, for views to refresh
     int revision() const { return m_revision; }
+    QStringList conflicted() const;
 
     // Items: name, path, isDir
     Q_INVOKABLE QVariantList list(const QString &dir, int sortOrder, bool showHidden) const;
@@ -57,6 +60,10 @@ public:
     Q_INVOKABLE QString validatePath(const QString &path) const;
     // Recipients from the nearest .gpg-id at or above the folder of path
     Q_INVOKABLE QStringList recipients(const QString &path) const;
+    // The versions of the entry that path is a version of: the entry itself,
+    // then the copies conflicts left, named with -conflict- and the time.
+    // Items: path, blob (git's name for the content)
+    Q_INVOKABLE QVariantList versions(const QString &path) const;
     // All folders, for picking a move target
     Q_INVOKABLE QStringList folders() const;
 
@@ -72,6 +79,9 @@ public:
     // Like pass mv, re-encrypts entries for the .gpg-id of their new folder
     Q_INVOKABLE void move(const QString &from, const QString &to, QJSValue callback);
     Q_INVOKABLE void remove(const QString &path, QJSValue callback);
+    // Makes the version at path the entry and removes the others. Does
+    // nothing if the versions aren't the given ones any more.
+    Q_INVOKABLE void chooseVersion(const QString &path, const QVariantList &versions, QJSValue callback);
     // Writes keyIds to the .gpg-id of dir
     Q_INVOKABLE void init(const QString &dir, const QStringList &keyIds, QJSValue callback);
     Q_INVOKABLE void refresh();
@@ -83,6 +93,8 @@ signals:
 private:
     QString absolute(const QString &path) const;
     QString entryFile(const QString &path) const;
+    // The entry that path is a conflict's copy of, or path itself
+    QString entryOfVersion(const QString &path) const;
     void markUsed(const QString &path) const;
     qint64 lastUsed(const QString &path) const;
     void moveUsed(const QString &from, const QString &to) const;
@@ -115,6 +127,8 @@ private:
     Pgp *m_pgp;
     Git *m_git;
     int m_revision;
+    mutable QStringList m_conflicted;
+    mutable int m_conflictedRevision;
 };
 
 #endif // PASSSTORE_H
