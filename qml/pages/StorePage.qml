@@ -1,5 +1,6 @@
 import QtQuick 2.0
 import Sailfish.Silica 1.0
+import "../components"
 
 Page {
     id: page
@@ -136,6 +137,16 @@ Page {
             PageHeader {
                 title: page.isRoot ? qsTr("Password Store") : store.nameOf(page.dir)
                 description: page.isRoot ? "" : page.dir
+            }
+
+            VersionsItem {
+                property var entries: store.conflicted
+
+                visible: page.isRoot && entries.length > 0
+                text: entries.length > 0 ? entries[0] : ""
+                description: entries.length > 1 ? qsTr("Has several versions, and %n more", "", entries.length - 1)
+                                                : qsTr("Has several versions")
+                onClicked: pageStack.push(Qt.resolvedUrl("ChooseVersionPage.qml"), { path: entries[0] })
             }
 
             SearchField {

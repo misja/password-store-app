@@ -123,7 +123,7 @@ ApplicationWindow {
             return entries.length === 1 ? entries[0] : qsTr("%n entries", "", entries.length)
         }
         if (result.keptBoth && result.keptBoth.length > 0)
-            return qsTr("Kept both versions of %1").arg(names(result.keptBoth))
+            return qsTr("Several versions of %1").arg(names(result.keptBoth))
         if (result.notDeleted && result.notDeleted.length > 0)
             return qsTr("Changed, so not deleted: %1").arg(names(result.notDeleted))
         return ""
@@ -167,6 +167,20 @@ ApplicationWindow {
             else if (doneText)
                 notify(doneText)
         }
+    }
+
+    // Not in the page that asks, it closes meanwhile. entryPage, if there is
+    // one, must not show or edit the old content.
+    function chooseVersion(path, versions, entryPage) {
+        if (isAlive(entryPage))
+            entryPage.clear()
+        store.chooseVersion(path, versions, function(result) {
+            storeResult("")(result)
+            if (isAlive(entryPage))
+                entryPage.reload(result.ok ? versions[0].path : entryPage.path)
+            if (result.ok && !result.gitError && git.remoteUrl.length > 0)
+                sync()
+        })
     }
 
     AppSettings {

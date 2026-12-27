@@ -31,6 +31,19 @@ Page {
         }, page)
     }
 
+    function clear() {
+        entry = undefined
+        content = ""
+        loading = true
+    }
+
+    // After another version of the entry was chosen
+    function reload(newPath) {
+        clear()
+        path = newPath
+        load()
+    }
+
     // pop(page) would pop the pages above this one, not this one. That
     // includes the passphrase dialog, which may still be closing.
     function close() {
@@ -80,6 +93,7 @@ Page {
             }
             MenuItem {
                 text: page.entry ? qsTr("Edit") : qsTr("Decrypt")
+                enabled: !page.loading
                 onClicked: {
                     if (!page.entry) {
                         page.load()
@@ -102,6 +116,15 @@ Page {
             PageHeader {
                 title: store.nameOf(page.path)
                 description: store.folderOf(page.path)
+            }
+
+            VersionsItem {
+                visible: store.revision >= 0 && store.versions(page.path).length > 1
+                text: qsTr("Has several versions")
+                onClicked: pageStack.push(Qt.resolvedUrl("ChooseVersionPage.qml"), {
+                    path: page.path,
+                    entryPage: page
+                })
             }
 
             FieldItem {

@@ -29,7 +29,7 @@ new store.
   picture.
 - Every change is committed to git. Sync pulls, then pushes. If an entry was
   also changed on the server, your version is kept next to it with
-  `-conflict-` and the time in its name. Compare the two and delete one.
+  `-conflict-` and the time in its name, until you choose one of them.
 
 ## Requirements
 
