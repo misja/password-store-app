@@ -78,14 +78,16 @@ DISTFILES += qml/password-store.qml \
     sailjail/password-store.profile \
     LICENSE \
     README.md \
-    icons/password-store.png
+    icons/password-store.svg
 
 # Licenses of the app and of what is bundled in it
 licenses.files = LICENSE 3rdparty/rnp/LICENSE.md 3rdparty/rnp/LICENSE-OCB.md
 licenses.path = /usr/share/$${TARGET}/licenses
 quirc_license.files = 3rdparty/quirc/LICENSE
 quirc_license.path = /usr/share/$${TARGET}/licenses/quirc
-INSTALLS += licenses quirc_license
+lucide_license.files = 3rdparty/lucide/LICENSE
+lucide_license.path = /usr/share/$${TARGET}/licenses/lucide
+INSTALLS += licenses quirc_license lucide_license
 
 # The sandbox only has the app's own binary, this adds git and ssh
 sailjail.files = sailjail/password-store.profile

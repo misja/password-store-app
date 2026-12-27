@@ -56,3 +56,4 @@ Host unit tests: `qmake tests/tests.pro && make && ./tst_core`
 GPLv3, see [LICENSE](LICENSE). The bundled
 [rnp](https://github.com/rnpgp/rnp) is BSD-2-Clause and
 [quirc](https://github.com/dlbeer/quirc) is ISC, see [3rdparty/](3rdparty).
+The key in the app icon is from [Lucide](https://lucide.dev), also ISC.
