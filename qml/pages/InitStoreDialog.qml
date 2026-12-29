@@ -24,33 +24,50 @@ Dialog {
         selectedCount = Object.keys(copy).length
     }
 
-    canAccept: selectedCount > 0
-
-    Component.onCompleted: {
-        pgp.listKeys(function(result) {
-            if (!result.ok) {
-                app.notify(result.error)
-                return
-            }
-            var keys = result.keys
-            for (var i = 0; i < keys.length; ++i) {
-                var key = keys[i]
-                for (var j = 0; j < current.length; ++j) {
-                    var id = current[j].toUpperCase().replace(/^0X/, "")
-                    if (key.fingerprint === id || key.keyId === id)
-                        toggle(key.fingerprint, true)
-                }
-            }
-            // A new store most likely uses the only private key there is
-            if (current.length === 0 && pgp.secretKeyCount === 1) {
-                for (i = 0; i < keys.length; ++i) {
-                    if (keys[i].secret)
-                        toggle(keys[i].fingerprint, true)
-                }
-            }
-            dialog.keys = keys
+    // Whether the store is encrypted for key already
+    function isCurrent(key) {
+        return current.some(function(recipient) {
+            var id = recipient.toUpperCase().replace(/^0X/, "")
+            return key.fingerprint === id || key.keyId === id
         })
     }
+
+    function loadKeys() {
+        pgp.listKeys(function(result) {
+            if (result.ok)
+                showKeys(result.keys)
+            else
+                app.notify(result.error)
+        })
+    }
+
+    // Keeps what is selected. Of the keys that are new here, it selects the
+    // ones the store has, or for a new store the only private key.
+    function showKeys(newKeys) {
+        function isOwn(key) {
+            return !!key && key.secret && key.usable
+        }
+        function known(key) {
+            return keys.filter(function(other) { return other.fingerprint === key.fingerprint })[0]
+        }
+
+        var chosen = newKeys.filter(function(key) {
+            return selected[key.fingerprint] || (isCurrent(key) && !known(key))
+        })
+        var own = newKeys.filter(isOwn)
+        if (current.length === 0 && chosen.length === 0 && own.length === 1 && !isOwn(known(own[0])))
+            chosen = own
+
+        var copy = {}
+        chosen.forEach(function(key) { copy[key.fingerprint] = true })
+        keys = newKeys
+        selected = copy
+        selectedCount = chosen.length
+    }
+
+    canAccept: selectedCount > 0
+
+    Component.onCompleted: loadKeys()
 
     onAccepted: {
         var ids = Object.keys(selected)
@@ -79,8 +96,10 @@ Dialog {
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
-                text: qsTr("New and edited passwords in %1 are encrypted for the selected keys. Existing passwords are not re-encrypted.")
-                      .arg(dialog.dir.length > 0 ? dialog.dir : qsTr("the store"))
+                text: pgp.secretKeyCount === 0
+                      ? qsTr("Import the private key your password store is encrypted for, or generate a new one")
+                      : qsTr("New and edited passwords in %1 are encrypted for the selected keys. Existing passwords are not re-encrypted.")
+                        .arg(dialog.dir.length > 0 ? dialog.dir : qsTr("the store"))
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.highlightColor
@@ -99,6 +118,11 @@ Dialog {
             }
 
             ButtonLayout {
+                Button {
+                    text: qsTr("Generate key")
+                    visible: pgp.secretKeyCount === 0
+                    onClicked: pageStack.push(Qt.resolvedUrl("GenerateKeyDialog.qml"))
+                }
                 Button {
                     text: qsTr("Manage keys")
                     onClicked: pageStack.push(Qt.resolvedUrl("KeysPage.qml"))
@@ -119,6 +143,6 @@ Dialog {
 
     Connections {
         target: pgp
-        onKeysChanged: pgp.listKeys(function(result) { if (result.ok) dialog.keys = result.keys })
+        onKeysChanged: dialog.loadKeys()
     }
 }
