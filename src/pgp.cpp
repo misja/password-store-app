@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -490,12 +491,25 @@ void Pgp::encrypt(const QString &path, const QStringList &recipients, const QStr
     }, callback);
 }
 
-void Pgp::listKeys(QJSValue callback)
+void Pgp::listKeys(const QStringList &recipients, QJSValue callback)
 {
-    run([this]() {
+    run([this, recipients]() {
         QString error;
         if (!ensureLoaded(&error))
             return failure(error);
+
+        QHash<QString, QStringList> recipientsOf;
+        for (const QString &recipient : recipients) {
+            QString fingerprint = findKeyFingerprint(recipient);
+            // Of a subkey the key it belongs to
+            rnp_key_handle_t key = nullptr;
+            char *primary = nullptr;
+            if (rnp_locate_key(m_ffi, "fingerprint", fingerprint.toLatin1().constData(), &key) == RNP_SUCCESS && key
+                && rnp_key_get_primary_fprint(key, &primary) == RNP_SUCCESS)
+                fingerprint = takeString(primary);
+            rnp_key_handle_destroy(key);
+            recipientsOf[fingerprint] << recipient;
+        }
 
         QVariantList keys;
         rnp_identifier_iterator_t it = nullptr;
@@ -532,6 +546,7 @@ void Pgp::listKeys(QJSValue callback)
                 bool valid = false;
                 rnp_key_is_valid(key, &valid);
                 entry.insert(QStringLiteral("usable"), valid);
+                entry.insert(QStringLiteral("recipients"), recipientsOf.take(QString::fromLatin1(fpr)));
                 keys << entry;
                 rnp_key_handle_destroy(key);
             }
@@ -539,6 +554,10 @@ void Pgp::listKeys(QJSValue callback)
         }
         QVariantMap map = success();
         map.insert(QStringLiteral("keys"), keys);
+        QStringList unknown;
+        for (const QStringList &others : recipientsOf)
+            unknown << others;
+        map.insert(QStringLiteral("unknown"), unknown);
         return map;
     }, jsCallback(callback));
 }

@@ -50,8 +50,10 @@ public:
     Q_INVOKABLE void decrypt(const QString &path, QJSValue callback);
     Q_INVOKABLE void setPassphrase(const QString &passphrase);
     Q_INVOKABLE void forgetPassphrase();
-    // Callback result: ok, keys [{fingerprint, keyId, uid, uids, secret, algorithm, usable}]
-    Q_INVOKABLE void listKeys(QJSValue callback);
+    // recipients are lines of a .gpg-id. Callback result: ok,
+    // keys [{fingerprint, keyId, uid, uids, secret, algorithm, usable, recipients}],
+    // unknown (recipients without a key)
+    Q_INVOKABLE void listKeys(const QStringList &recipients, QJSValue callback);
     // Imports keys from a file or armored text, which may be encrypted with
     // a passphrase, like gpg --symmetric does.
     // Callback result: ok, error, imported (number of keys), needPassphrase

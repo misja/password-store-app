@@ -1780,6 +1780,31 @@ private slots:
         QVERIFY(!r.contains("time"));
     }
 
+    // A .gpg-id names keys by a user ID, a fingerprint or a key ID
+    void keysOfRecipients()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        Pgp pgp(data.filePath("keys"));
+        QVariantMap r = call(engine, [&](QJSValue cb) { pgp.generateKey("Me <me@example.com>", "", cb); });
+        const QString mine = r.value("fingerprint").toString();
+        r = call(engine, [&](QJSValue cb) { pgp.generateKey("Team <team@example.com>", "", cb); });
+        const QString team = r.value("fingerprint").toString();
+
+        const QStringList unknown = QStringList() << "laptop@example.com" << QString(40, 'A');
+        const QStringList me = QStringList() << "me@example.com" << mine << "0x" + mine.right(8).toLower() << mine.right(16)
+                                             << mine.left(20) + " " + mine.mid(20);
+        r = call(engine, [&](QJSValue cb) { pgp.listKeys(unknown + me, cb); });
+        QCOMPARE(r.value("unknown").toStringList(), unknown);
+        const QVariantList keys = r.value("keys").toList();
+        QCOMPARE(keys.size(), 2);
+        for (const QVariant &key : keys) {
+            const bool isTeam = key.toMap().value("fingerprint").toString() == team;
+            QCOMPARE(key.toMap().value("recipients").toStringList(), isTeam ? QStringList() : me);
+        }
+    }
+
     void moveReencrypts()
     {
         QTemporaryDir data;

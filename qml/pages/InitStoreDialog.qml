@@ -8,82 +8,79 @@ Dialog {
 
     property string dir
     property var keys: []
+    // Lines of the .gpg-id and fingerprints of other keys. Not the keys of the
+    // lines, a line may mean another key once one is imported or deleted.
     property var selected: ({})
-    property int selectedCount
+    // What to write, the lines the store has stay as they are
+    readonly property var ids: current.filter(function(recipient) {
+        return selected[recipient]
+    }).concat(keys.filter(function(key) {
+        return selected[key.fingerprint] && !key.recipients.some(function(recipient) { return selected[recipient] })
+    }).map(function(key) { return key.fingerprint }))
     // Not a binding to git, which would take the fields away while closing
     property bool authorMissing
     readonly property var current: store.recipients(dir)
 
-    function toggle(fingerprint, on) {
-        // A new object, so bindings on selected update
-        var copy = {}
-        for (var key in selected)
-            copy[key] = true
-        if (on)
-            copy[fingerprint] = true
-        else
-            delete copy[fingerprint]
-        selected = copy
-        selectedCount = Object.keys(copy).length
+    function isSelected(key) {
+        return key.recipients.concat(key.fingerprint).some(function(id) { return selected[id] })
     }
 
-    // Whether the store is encrypted for key already
-    function isCurrent(key) {
-        return current.some(function(recipient) {
-            var id = recipient.toUpperCase().replace(/^0X/, "")
-            return key.fingerprint === id || key.keyId === id
-        })
+    function select(key, on) {
+        // A new object, so bindings on selected update
+        var copy = {}
+        for (var id in selected)
+            copy[id] = selected[id]
+        delete copy[key.fingerprint]
+        var own = key.recipients.length > 0 ? key.recipients : [key.fingerprint]
+        own.forEach(function(id) { copy[id] = on })
+        selected = copy
     }
 
     function loadKeys() {
-        pgp.listKeys(function(result) {
-            if (result.ok)
-                showKeys(result.keys)
-            else
+        pgp.listKeys(current, function(result) {
+            if (!result.ok) {
                 app.notify(result.error)
+                return
+            }
+            showKeys(result.keys.concat(result.unknown.map(function(recipient) {
+                return { fingerprint: recipient, recipients: [recipient], unknown: true }
+            })))
         })
     }
 
-    // Keeps what is selected. Of the keys that are new here, it selects the
-    // ones the store has, or for a new store the only private key.
+    // A new store most likely uses the only private key there is
     function showKeys(newKeys) {
         function isOwn(key) {
-            return !!key && key.secret && key.usable
-        }
-        function known(key) {
-            return keys.filter(function(other) { return other.fingerprint === key.fingerprint })[0]
+            return key.secret && key.usable
         }
 
-        var chosen = newKeys.filter(function(key) {
-            return selected[key.fingerprint] || (isCurrent(key) && !known(key))
-        })
         var own = newKeys.filter(isOwn)
-        if (current.length === 0 && chosen.length === 0 && own.length === 1 && !isOwn(known(own[0])))
-            chosen = own
-
-        var copy = {}
-        chosen.forEach(function(key) { copy[key.fingerprint] = true })
+        var isNew = own.length === 1 && !keys.some(function(key) {
+            return key.fingerprint === own[0].fingerprint && isOwn(key)
+        })
         keys = newKeys
-        selected = copy
-        selectedCount = chosen.length
+        if (current.length === 0 && ids.length === 0 && isNew)
+            select(own[0], true)
     }
 
-    canAccept: selectedCount > 0 && authorFields.complete
+    canAccept: ids.length > 0 && authorFields.complete
 
-    onSelectedChanged: {
-        var own = keys.filter(function(key) { return key.secret && selected[key.fingerprint] })
+    onIdsChanged: {
+        var own = keys.filter(function(key) { return key.secret && isSelected(key) })
         if (own.length === 1)
             authorFields.suggest(own[0].uid)
     }
 
     Component.onCompleted: {
         authorMissing = !git.authorKnown
+        var lines = {}
+        current.forEach(function(recipient) { lines[recipient] = true })
+        selected = lines
         loadKeys()
     }
 
     onAccepted: {
         authorFields.save()
-        var ids = Object.keys(selected)
         var initGit = gitSwitch.visible && gitSwitch.checked
         store.init(dir, ids, function(result) {
             app.storeResult(qsTr("Store keys set"))(result)
@@ -122,11 +119,13 @@ Dialog {
                 model: dialog.keys
 
                 TextSwitch {
-                    text: modelData.uid || modelData.keyId
-                    description: modelData.keyId + (modelData.secret ? " · " + qsTr("private") : "")
-                    enabled: modelData.usable
-                    checked: !!dialog.selected[modelData.fingerprint]
-                    onClicked: dialog.toggle(modelData.fingerprint, checked)
+                    text: modelData.uid || modelData.keyId || modelData.fingerprint
+                    description: modelData.unknown ? qsTr("Not on this phone, import it to save passwords")
+                                                   : modelData.keyId + (modelData.secret ? " · " + qsTr("private") : "")
+                    // One the store has can always be turned off
+                    enabled: modelData.usable || modelData.recipients.length > 0
+                    checked: dialog.isSelected(modelData)
+                    onClicked: dialog.select(modelData, checked)
                 }
             }
 

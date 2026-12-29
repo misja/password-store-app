@@ -9,7 +9,7 @@ Page {
     property bool loaded
 
     function refresh() {
-        pgp.listKeys(function(result) {
+        pgp.listKeys([], function(result) {
             loaded = true
             if (result.ok)
                 keys = result.keys
