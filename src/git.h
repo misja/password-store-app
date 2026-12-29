@@ -191,7 +191,8 @@ private:
     void refreshAuthorKnown();
     void refreshUnsynced(const QString &workPath, const std::function<void()> &next);
     void doSync(const Callback &callback);
-    // The remote and its branch that the current branch follows, or empty
+    // The remote and its branch that the current branch follows, or empty,
+    // also as long as nothing is known of the remote
     void withUpstream(const QString &workPath,
                       const std::function<void(const QString &remote, const QString &branch)> &next);
     void doCommit(const QStringList &paths, const QString &message, const Callback &callback);

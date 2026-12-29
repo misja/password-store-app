@@ -189,11 +189,8 @@ ApplicationWindow {
                     return
                 }
                 cloneUrl = ""
-                if (!store.initialized)
-                    notify(qsTr("Cloned, but the repository has no .gpg-id"))
-                else
-                    notify(pgp.secretKeyCount > 0 ? qsTr("Cloned")
-                                                  : qsTr("Cloned, now import your private key in Settings"))
+                notify(pgp.secretKeyCount > 0 || !store.initialized
+                       ? qsTr("Cloned") : qsTr("Cloned, now import your private key in Settings"))
             })
         }, passwordDialog)
     }

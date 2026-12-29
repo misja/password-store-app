@@ -847,6 +847,51 @@ private slots:
         QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "a.gpg=server" << "c.gpg=phone");
     }
 
+    void cloneEmpty_data()
+    {
+        QTest::addColumn<bool>("laptopFirst");
+        QTest::newRow("phone first") << false;
+        // On a branch with another name than the one the clone follows
+        QTest::newRow("laptop first") << true;
+    }
+
+    // The first sync of a store made in a cloned empty repository
+    void cloneEmpty()
+    {
+        QFETCH(bool, laptopFirst);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        const QString remote = data.filePath("remote.git");
+        run(data.path(), QStringList() << "init" << "-q" << "--bare" << remote);
+        Git git(data.path());
+        setUpGit(git, data.path());
+        QVariantMap r = call(engine, [&](QJSValue cb) { git.clone(remote, cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        // Without anything to fetch or send
+        r = call(engine, [&](QJSValue cb) { git.pull(cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        if (laptopFirst) {
+            run(data.path(), QStringList() << "clone" << "-q" << "remote.git" << "laptop");
+            run(data.filePath("laptop"), QStringList() << "checkout" << "-q" << "-b" << "other");
+            change(data.filePath("laptop"), QStringList() << "b.gpg=laptop");
+            run(data.filePath("laptop"), QStringList() << "push" << "-q" << "origin" << "other");
+            run(remote, QStringList() << "symbolic-ref" << "HEAD" << "refs/heads/other");
+        }
+        for (const QString &item : { QStringLiteral(".gpg-id=K"), QStringLiteral("a.gpg=phone") }) {
+            write(path, QStringList() << item);
+            r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+            QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        }
+        QCOMPARE(run(remote, QStringList() << "for-each-ref" << "--format=x").split('\n').size(), 1);
+        run(data.path(), QStringList() << "clone" << "-q" << "remote.git" << "check");
+        QCOMPARE(files(data.filePath("check")), QStringList() << ".gpg-id=K" << "a.gpg=phone"
+                 << (laptopFirst ? QStringList() << "b.gpg=laptop" : QStringList()));
+    }
+
     // The branch is gone, another one must not take its place
     void pullMissingBranch()
     {

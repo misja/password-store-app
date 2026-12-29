@@ -198,19 +198,19 @@ Page {
             }
             MenuItem {
                 text: qsTr("Clone from git server")
-                visible: page.isRoot && !store.initialized
+                visible: page.isRoot && !store.initialized && !git.isRepo
                 enabled: !app.cloning
                 onClicked: pageStack.push(Qt.resolvedUrl("CloneDialog.qml"))
             }
             MenuItem {
-                text: qsTr("Create new store")
+                text: git.isRepo ? qsTr("Set keys for store") : qsTr("Create new store")
                 visible: page.isRoot && !store.initialized
                 enabled: !app.cloning
                 onClicked: pageStack.push(Qt.resolvedUrl("InitStoreDialog.qml"), { dir: "" })
             }
             MenuItem {
                 text: qsTr("Sync")
-                visible: store.initialized && git.isRepo
+                visible: git.isRepo
                 enabled: !git.syncing
                 onClicked: app.sync()
             }
@@ -299,10 +299,11 @@ Page {
         ViewPlaceholder {
             enabled: listView.count === 0
             text: !store.initialized && page.isRoot
-                  ? app.cloning ? qsTr("Cloning") : qsTr("No password store")
+                  ? app.cloning ? qsTr("Cloning") : git.isRepo ? qsTr("No keys set") : qsTr("No password store")
                   : page.query.length > 0 ? qsTr("No matches") : qsTr("Empty folder")
             hintText: !store.initialized && page.isRoot
-                      ? app.cloning ? "" : qsTr("Pull down to clone one from a git server or create a new one")
+                      ? app.cloning ? "" : git.isRepo ? qsTr("Pull down to set the keys for this store")
+                                                      : qsTr("Pull down to clone one from a git server or create a new one")
                       : pgp.secretKeyCount === 0 && page.isRoot
                         ? qsTr("Add your OpenPGP key in Settings to decrypt passwords")
                         : page.query.length > 0 ? "" : qsTr("Pull down to add a password")

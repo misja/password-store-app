@@ -745,12 +745,15 @@ void Git::withUpstream(const QString &workPath,
                        const std::function<void(const QString &remote, const QString &branch)> &next)
 {
     runGit(QStringList() << QStringLiteral("for-each-ref")
-                         << QStringLiteral("--format=%(HEAD)%09%(upstream:remotename)%09%(upstream:remoteref)")
-                         << QStringLiteral("refs/heads"),
+                         << QStringLiteral("--format=%(HEAD)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(refname)")
+                         << QStringLiteral("refs/heads") << QStringLiteral("refs/remotes"),
            [next](int exitCode, const QString &output) {
         for (const QString &line : output.split(QLatin1Char('\n'))) {
             const QStringList parts = line.split(QLatin1Char('\t'));
-            if (exitCode == 0 && parts.size() == 3 && parts.at(0) == QLatin1String("*") && !parts.at(2).isEmpty()) {
+            // A clone of an empty repository follows a branch that the
+            // server may never get
+            if (exitCode == 0 && parts.size() == 4 && parts.at(0) == QLatin1String("*") && !parts.at(2).isEmpty()
+                && output.contains(QStringLiteral("\trefs/remotes/%1/").arg(parts.at(1)))) {
                 next(parts.at(1), parts.at(2));
                 return;
             }
@@ -829,6 +832,11 @@ void Git::merge(bool hasUpstream, const Callback &callback)
 void Git::fetchAndMerge(const QString &workPath, const Callback &callback)
 {
     fetch(workPath, [this, workPath, callback](const QVariantMap &fetched, bool hasUpstream) {
+        // A new server has nothing to merge yet
+        if (fetched.value(QStringLiteral("empty")).toBool()) {
+            callback(result(0, QString()));
+            return;
+        }
         if (!fetched.value(QStringLiteral("ok")).toBool()) {
             callback(fetched);
             return;
@@ -959,6 +967,9 @@ void Git::doPush(const QString &workPath, const Callback &callback)
 {
     const auto push = [this, workPath, callback](const QStringList &args) {
         runNetwork(QStringList() << QStringLiteral("push") << args, [callback](int exitCode, const QString &output) {
+            // Nothing was committed yet, so there is nothing to push
+            if (output.contains(QLatin1String("src refspec HEAD does not match any")))
+                exitCode = 0;
             QVariantMap map = result(exitCode, output);
             // The server got other commits since the fetch, or during the push
             if (exitCode != 0 && (output.contains(QLatin1String("[rejected]"))
@@ -1064,8 +1075,7 @@ void Git::syncFetched(const QString &workPath, const QVariantMap &before, bool a
             }
             return map;
         };
-        // A new server has nothing to fetch yet
-        if (!pulled.value(QStringLiteral("ok")).toBool() && !pulled.value(QStringLiteral("empty")).toBool()) {
+        if (!pulled.value(QStringLiteral("ok")).toBool()) {
             callback(withEntries(pulled));
             return;
         }
