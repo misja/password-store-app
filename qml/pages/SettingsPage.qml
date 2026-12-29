@@ -157,7 +157,7 @@ Page {
             ButtonLayout {
                 Button {
                     text: qsTr("Set keys for store")
-                    enabled: pgp.secretKeyCount > 0 || store.initialized
+                    enabled: (pgp.secretKeyCount > 0 || store.initialized) && !app.cloning
                     onClicked: pageStack.push(Qt.resolvedUrl("InitStoreDialog.qml"), { dir: "" })
                 }
             }

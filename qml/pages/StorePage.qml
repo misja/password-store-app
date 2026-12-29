@@ -199,11 +199,13 @@ Page {
             MenuItem {
                 text: qsTr("Clone from git server")
                 visible: page.isRoot && !store.initialized
+                enabled: !app.cloning
                 onClicked: pageStack.push(Qt.resolvedUrl("CloneDialog.qml"))
             }
             MenuItem {
                 text: qsTr("Create new store")
                 visible: page.isRoot && !store.initialized
+                enabled: !app.cloning
                 onClicked: pageStack.push(Qt.resolvedUrl("InitStoreDialog.qml"), { dir: "" })
             }
             MenuItem {
@@ -297,10 +299,10 @@ Page {
         ViewPlaceholder {
             enabled: listView.count === 0
             text: !store.initialized && page.isRoot
-                  ? qsTr("No password store")
+                  ? app.cloning ? qsTr("Cloning") : qsTr("No password store")
                   : page.query.length > 0 ? qsTr("No matches") : qsTr("Empty folder")
             hintText: !store.initialized && page.isRoot
-                      ? qsTr("Pull down to clone one from a git server or create a new one")
+                      ? app.cloning ? "" : qsTr("Pull down to clone one from a git server or create a new one")
                       : pgp.secretKeyCount === 0 && page.isRoot
                         ? qsTr("Add your OpenPGP key in Settings to decrypt passwords")
                         : page.query.length > 0 ? "" : qsTr("Pull down to add a password")

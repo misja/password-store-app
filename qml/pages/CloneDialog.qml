@@ -9,25 +9,19 @@ Dialog {
 
     canAccept: urlField.text.trim().length > 0 && git.available && !missingKey && authorFields.complete
 
-    Component.onCompleted: authorFields.needed = !git.authorKnown
+    // Not bindings, these change while the dialog closes
+    Component.onCompleted: {
+        errorLabel.text = app.cloneError
+        authorFields.needed = !git.authorKnown
+        urlField.focus = app.cloneError.length === 0
+    }
+
+    acceptDestination: git.needsPassword ? Qt.resolvedUrl("GitPasswordDialog.qml") : null
+    acceptDestinationAction: PageStackAction.Replace
 
     onAccepted: {
         authorFields.save()
-        var url = urlField.text.trim()
-        app.withGitPassword(function() {
-            git.clone(url, function(result) {
-                if (!result.ok) {
-                    if (git.authMode === "password" && app.loginRefused(result.error))
-                        git.forgetPassword()
-                    app.notify(app.gitError(result.error))
-                } else if (!store.initialized) {
-                    app.notify(qsTr("Cloned, but the repository has no .gpg-id"))
-                } else {
-                    app.notify(pgp.secretKeyCount > 0 ? qsTr("Cloned")
-                                                      : qsTr("Cloned, now import your private key in Settings"))
-                }
-            })
-        })
+        app.clone(urlField.text.trim(), acceptDestinationInstance)
     }
 
     SilicaFlickable {
@@ -44,11 +38,22 @@ Dialog {
                 acceptText: qsTr("Clone")
             }
 
+            Label {
+                id: errorLabel
+
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: text.length > 0
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.errorColor
+            }
+
             TextField {
                 id: urlField
 
                 width: parent.width
-                focus: true
+                text: app.cloneUrl
                 label: qsTr("Repository URL")
                 placeholderText: "git@example.com:me/password-store.git"
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase

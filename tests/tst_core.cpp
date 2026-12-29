@@ -1832,6 +1832,54 @@ private slots:
         QVERIFY2(r.value("error").toString().contains("timed out"), qPrintable(r.value("error").toString()));
     }
 
+    void cloneError()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        Git git(data.path());
+        setUpGit(git, data.path());
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QString url = QStringLiteral("http://127.0.0.1:%1/store").arg(server.serverPort());
+        server.close();
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.clone(url, cb); });
+        QVERIFY(r.contains("ok") && !r.value("ok").toBool());
+        QVERIFY2(r.value("error").toString().startsWith("fatal: unable to access"),
+                 qPrintable(r.value("error").toString()));
+    }
+
+    void silentError()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        makeStores(data.path(), QStringList() << ".gpg-id=K");
+        const QString path = data.filePath("store");
+        makeScript(path + "/.git/hooks/pre-commit", "exit 1");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        write(path, QStringList() << "a.gpg=new");
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.commitChanges(cb); });
+        QVERIFY(!r.value("ok").toBool());
+        QVERIFY(!r.value("error").toString().isEmpty());
+    }
+
+    void cloneNotEmpty()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        write(data.path(), QStringList() << "store/file=x");
+        Git git(data.path());
+        git.setStorePath(data.filePath("store"));
+        engine.globalObject().setProperty("error", "");
+        git.clone("unused", engine.evaluate("(function(r) { error = r.error })"));
+        const auto error = [&engine]() { return engine.globalObject().property("error").toString(); };
+        QCOMPARE(error(), QString());
+        QTRY_VERIFY(error().contains("is not empty"));
+    }
+
     void askPassHost()
     {
         qputenv("PASSWORD_STORE_ASKPASS", "1");

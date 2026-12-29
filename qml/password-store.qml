@@ -77,13 +77,16 @@ ApplicationWindow {
         })
     }
 
-    function withGitPassword(action) {
+    // dialog is the password dialog if it is opening already
+    function withGitPassword(action, dialog) {
         if (!git.needsPassword) {
             action()
             return
         }
-        pageStack.completeAnimation()
-        var dialog = pageStack.push(Qt.resolvedUrl("pages/GitPasswordDialog.qml"))
+        if (!dialog) {
+            pageStack.completeAnimation()
+            dialog = pageStack.push(Qt.resolvedUrl("pages/GitPasswordDialog.qml"))
+        }
         dialog.accepted.connect(function() {
             git.setPassword(dialog.password)
             action()
@@ -141,20 +144,58 @@ ApplicationWindow {
         return /Permission denied|Authentication failed|could not read (Username|Password)/.test(error)
     }
 
+    // What to show of a git result, empty if it worked. Asks for a refused
+    // password again.
+    function gitFailure(result) {
+        if (result.ok)
+            return ""
+        if (git.authMode === "password" && loginRefused(result.error))
+            git.forgetPassword()
+        return gitError(result.error)
+    }
+
     function gitResult(doneText) {
         return function(result) {
             var conflicts = conflictText(result)
+            var error = gitFailure(result)
             if (conflicts.length > 0)
                 notify(conflicts)
-            if (result.ok) {
-                if (conflicts.length === 0)
-                    notify(doneText)
-            } else {
-                if (git.authMode === "password" && loginRefused(result.error))
-                    git.forgetPassword()
-                notify(gitError(result.error))
-            }
+            if (!result.ok)
+                notify(error)
+            else if (conflicts.length === 0)
+                notify(doneText)
         }
+    }
+
+    // The address stays until a clone works, and why the last one didn't
+    property string cloneUrl
+    property string cloneError
+    property bool cloning
+
+    function clone(url, passwordDialog) {
+        cloneUrl = url
+        cloneError = ""
+        withGitPassword(function() {
+            cloning = true
+            git.clone(url, function(result) {
+                cloning = false
+                if (!result.ok) {
+                    cloneError = gitFailure(result)
+                    pageStack.completeAnimation()
+                    if (pageStack.currentPage === rootPage)
+                        pageStack.push(Qt.resolvedUrl("pages/CloneDialog.qml"))
+                    else
+                        notify(qsTr("Cloning failed"))
+                    return
+                }
+                cloneUrl = ""
+                if (!store.initialized)
+                    notify(qsTr("Cloned, but the repository has no .gpg-id"))
+                else
+                    notify(pgp.secretKeyCount > 0 ? qsTr("Cloned")
+                                                  : qsTr("Cloned, now import your private key in Settings"))
+            })
+        }, passwordDialog)
     }
 
     // Why the last sync failed, empty if it didn't

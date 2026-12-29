@@ -34,17 +34,18 @@ const char *PasswordVariable = "PASSWORD_STORE_GIT_PASSWORD";
 const char *HostVariable = "PASSWORD_STORE_GIT_HOST";
 
 // The last few lines of output say what went wrong. Hints are about commands
-// the user doesn't see.
+// the user doesn't see, and where a clone goes is no error.
 QString errorText(const QString &output)
 {
     QStringList lines;
     for (const QString &line : output.split(QLatin1Char('\n'), QString::SkipEmptyParts)) {
-        if (!line.startsWith(QLatin1String("hint:")))
+        if (!line.startsWith(QLatin1String("hint:")) && !line.startsWith(QLatin1String("Cloning into ")))
             lines << line;
     }
     while (lines.size() > 4)
         lines.removeFirst();
-    return lines.join(QLatin1Char('\n')).trimmed();
+    const QString text = lines.join(QLatin1Char('\n')).trimmed();
+    return text.isEmpty() ? Git::tr("git stopped without saying why") : text;
 }
 
 // A commit needs an author, a rebase or merge a committer
@@ -622,7 +623,10 @@ void Git::clone(const QString &url, QJSValue callback)
     enqueueNetwork([this, url, storePath](const Callback &done) {
         QDir dir(storePath);
         if (dir.exists() && !dir.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty()) {
-            done(result(1, tr("The store folder %1 is not empty").arg(storePath)));
+            // Not while the dialog that asks for this is still closing
+            QTimer::singleShot(0, this, [done, storePath]() {
+                done(result(1, tr("The store folder %1 is not empty").arg(storePath)));
+            });
             return;
         }
         const QString parent = QFileInfo(storePath).absolutePath();
