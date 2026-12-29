@@ -90,6 +90,13 @@ ApplicationWindow {
         })
     }
 
+    function withAuthor(action) {
+        if (git.authorKnown)
+            action()
+        else
+            pageStack.push(Qt.resolvedUrl("pages/AuthorDialog.qml")).accepted.connect(action)
+    }
+
     function gitError(error) {
         if (error.indexOf("Permission denied (publickey") >= 0)
             return qsTr("The server didn't accept the SSH key. Add its public key to your account, see Settings, Git server.")

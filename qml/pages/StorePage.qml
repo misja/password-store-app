@@ -149,6 +149,13 @@ Page {
             }
 
             WarningItem {
+                visible: page.isRoot && git.isRepo && !git.authorKnown
+                text: qsTr("Git author missing")
+                description: qsTr("Tap to enter your name and email")
+                onClicked: pageStack.push(Qt.resolvedUrl("AuthorDialog.qml"))
+            }
+
+            WarningItem {
                 visible: page.isRoot && git.unsynced && !git.syncing
                 text: qsTr("Changes not synced")
                 description: git.needsPassword ? qsTr("Tap to enter the git password") : app.syncError.split("\n")[0]

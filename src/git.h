@@ -57,6 +57,9 @@ class Git : public QObject
     Q_PROPERTY(QString username READ username WRITE setUsername NOTIFY settingsChanged)
     Q_PROPERTY(QString authorName READ authorName WRITE setAuthorName NOTIFY settingsChanged)
     Q_PROPERTY(QString authorEmail READ authorEmail WRITE setAuthorEmail NOTIFY settingsChanged)
+    // Whether git has an author to commit with, from the app or its own
+    // configuration. True until git was asked.
+    Q_PROPERTY(bool authorKnown READ authorKnown NOTIFY authorKnownChanged)
     Q_PROPERTY(bool rebaseOnPull READ rebaseOnPull WRITE setRebaseOnPull NOTIFY settingsChanged)
     Q_PROPERTY(bool needsPassword READ needsPassword NOTIFY needsPasswordChanged)
     Q_PROPERTY(bool hasSshKey READ hasSshKey NOTIFY sshKeyChanged)
@@ -96,6 +99,7 @@ public:
     void setAuthorName(const QString &name);
     QString authorEmail() const { return m_authorEmail; }
     void setAuthorEmail(const QString &email);
+    bool authorKnown() const { return m_authorKnown; }
     bool rebaseOnPull() const { return m_rebaseOnPull; }
     void setRebaseOnPull(bool rebase);
     bool needsPassword() const;
@@ -123,6 +127,8 @@ public:
     // conflict could not be solved, unsolved is true.
     Q_INVOKABLE void clone(const QString &url, QJSValue callback);
     Q_INVOKABLE void init(QJSValue callback);
+    // Commits what was saved but could not be committed
+    Q_INVOKABLE void commitChanges(QJSValue callback);
     Q_INVOKABLE void pull(QJSValue callback);
     Q_INVOKABLE void push(QJSValue callback);
     Q_INVOKABLE void sync(QJSValue callback);
@@ -147,6 +153,7 @@ signals:
     void storePathChanged();
     void isRepoChanged();
     void settingsChanged();
+    void authorKnownChanged();
     void needsPasswordChanged();
     void sshKeyChanged();
     void remoteUrlChanged();
@@ -181,13 +188,14 @@ private:
     // another store than workPath
     void enqueueFor(const QString &workPath, const Operation &operation, const Callback &callback);
     void refreshRemoteUrl();
+    void refreshAuthorKnown();
     void refreshUnsynced(const QString &workPath, const std::function<void()> &next);
     void doSync(const Callback &callback);
     // The remote and its branch that the current branch follows, or empty
     void withUpstream(const QString &workPath,
                       const std::function<void(const QString &remote, const QString &branch)> &next);
     void doCommit(const QStringList &paths, const QString &message, const Callback &callback);
-    void commitAll(const Callback &callback);
+    void commitAll(const QString &message, const Callback &callback);
     void doChange(const Change &change, const Callback &callback);
     // fetch and push run in the network queue, merge in the other one
     void fetch(const QString &workPath, const std::function<void(const QVariantMap &result, bool hasUpstream)> &callback);
@@ -214,6 +222,8 @@ private:
     QString m_username;
     QString m_authorName;
     QString m_authorEmail;
+    bool m_authorKnown;
+    int m_authorChecks;
     bool m_rebaseOnPull;
     QString m_password;
     QString m_remoteUrl;

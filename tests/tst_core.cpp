@@ -1329,14 +1329,17 @@ private slots:
             const QString head = run(path, QStringList() << "rev-parse" << "HEAD");
             const QString server = run(data.filePath("remote.git"), QStringList() << "rev-parse" << "HEAD");
             const QString state = path + (rebase ? "/.git/rebase-merge" : "/.git/MERGE_HEAD");
-            for (const QString &operation : { QStringLiteral("sync"), QStringLiteral("pull"), QStringLiteral("push") }) {
+            for (const QString &operation : { QStringLiteral("sync"), QStringLiteral("pull"), QStringLiteral("push"),
+                                              QStringLiteral("commit") }) {
                 const QVariantMap r = call(engine, [&](QJSValue cb) {
                     if (operation == "sync")
                         git.sync(cb);
                     else if (operation == "pull")
                         git.pull(cb);
-                    else
+                    else if (operation == "push")
                         git.push(cb);
+                    else
+                        git.commitChanges(cb);
                 });
                 QVERIFY2(!r.value("ok").toBool(), qPrintable(operation));
                 QCOMPARE(files(path), before);
@@ -1344,6 +1347,110 @@ private slots:
                 QCOMPARE(run(data.filePath("remote.git"), QStringList() << "rev-parse" << "HEAD"), server);
                 QVERIFY(QFileInfo::exists(state));
             }
+        }
+    }
+
+    void authorKnown_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("email");
+        QTest::addColumn<bool>("configured");
+        QTest::addColumn<bool>("known");
+        const QString email = QStringLiteral("test@example.com");
+        QTest::newRow("nothing") << QString() << QString() << false << false;
+        QTest::newRow("name only") << "Test" << QString() << false << false;
+        QTest::newRow("email only") << QString() << email << false << false;
+        QTest::newRow("both") << "Test" << email << false << true;
+        QTest::newRow("a name git refuses") << "," << email << false << false;
+        QTest::newRow("in the repository") << QString() << QString() << true << true;
+    }
+
+    // Says the same as a commit
+    void authorKnown()
+    {
+        QFETCH(QString, name);
+        QFETCH(QString, email);
+        QFETCH(bool, configured);
+        QFETCH(bool, known);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K");
+        // One git would guess, like the one from the phone's name
+        qputenv("EMAIL", "guessed@example.com");
+        Git git(data.path());
+        git.setStorePath(data.filePath("none"));
+        QTRY_VERIFY(!git.authorKnown());
+        if (configured) {
+            run(path, QStringList() << "config" << "user.name" << "Test");
+            run(path, QStringList() << "config" << "user.email" << "test@example.com");
+        }
+        git.setAuthorName(name);
+        git.setAuthorEmail(email);
+        git.setStorePath(path);
+        write(path, QStringList() << "a.gpg=new");
+        const QVariantMap r = call(engine, [&](QJSValue cb) { commit(git, QStringList() << "a.gpg", cb); });
+        qunsetenv("EMAIL");
+        QVERIFY(r.value("ok").toBool());
+        QCOMPARE(!r.contains("gitError"), known);
+        QTRY_COMPARE(git.authorKnown(), known);
+    }
+
+    void commitChanges()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K");
+        Git git(data.path());
+        git.setStorePath(path);
+        write(path, QStringList() << "a.gpg=new");
+        QVariantMap r = call(engine, [&](QJSValue cb) { commit(git, QStringList() << "a.gpg", cb); });
+        QVERIFY2(r.value("gitError").toString().contains("Set the git author"),
+                 qPrintable(r.value("gitError").toString()));
+        setUpGit(git, data.path());
+        // The second time there is nothing to commit
+        for (int i = 0; i < 2; ++i) {
+            r = call(engine, [&](QJSValue cb) { git.commitChanges(cb); });
+            QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+            QVERIFY(isSettled(path));
+            QCOMPARE(run(path, QStringList() << "log" << "--format=%s"),
+                     QStringLiteral("Save uncommitted changes\nchange"));
+        }
+    }
+
+    void pullWithoutAuthor_data()
+    {
+        QTest::addColumn<bool>("conflict");
+        QTest::newRow("no conflict") << false;
+        QTest::newRow("conflict") << true;
+    }
+
+    void pullWithoutAuthor()
+    {
+        QFETCH(bool, conflict);
+        for (bool rebase : { true, false }) {
+            QTemporaryDir data;
+            QJSEngine engine;
+            JsCallback::setEngine(&engine);
+            const QString path = data.filePath("store");
+            makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+            changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+            change(path, QStringList() << (conflict ? "a.gpg=phone" : "b.gpg=phone"));
+            const QStringList before = files(path);
+            Git git(data.path());
+            setUpGit(git, data.path());
+            git.setAuthorName(QString());
+            git.setAuthorEmail(QString());
+            git.setRebaseOnPull(rebase);
+            const QVariantMap r = call(engine, [&](QJSValue cb) { git.pull(cb); });
+            QVERIFY(r.contains("ok") && !r.value("ok").toBool());
+            QVERIFY2(r.value("error").toString().startsWith("Set the git author"),
+                     qPrintable(r.value("error").toString()));
+            QVERIFY(isSettled(path));
+            QCOMPARE(files(path), before);
         }
     }
 
@@ -1541,7 +1648,6 @@ private slots:
         if (!author) {
             git.setAuthorName(QString());
             git.setAuthorEmail(QString());
-            run(path, QStringList() << "config" << "user.useConfigOnly" << "true");
             write(path, changes);
         }
         const QVariantList versions = store.versions("a");
@@ -1753,6 +1859,10 @@ int main(int argc, char *argv[])
     const int helper = Git::runHelper(argc, argv);
     if (helper >= 0)
         return helper;
+    // Without the author of who runs the tests
+    qputenv("GIT_CONFIG_GLOBAL", "/dev/null");
+    qputenv("GIT_CONFIG_NOSYSTEM", "1");
+    qunsetenv("EMAIL");
     QCoreApplication app(argc, argv);
     CoreTest test;
     return QTest::qExec(&test, argc, argv);

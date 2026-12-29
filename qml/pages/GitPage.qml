@@ -18,7 +18,7 @@ Page {
             MenuItem {
                 text: qsTr("Create git repository")
                 visible: !git.isRepo
-                onClicked: git.init(app.gitResult(qsTr("Git repository created")))
+                onClicked: app.withAuthor(function() { git.init(app.gitResult(qsTr("Git repository created"))) })
             }
             MenuItem {
                 text: qsTr("History")
@@ -94,21 +94,12 @@ Page {
                 text: qsTr("Commits")
             }
 
-            TextField {
-                width: parent.width
-                label: qsTr("Author name")
-                placeholderText: label
-                text: appSettings.gitAuthorName
-                onTextChanged: appSettings.gitAuthorName = text.trim()
-            }
-
-            TextField {
-                width: parent.width
-                label: qsTr("Author email")
-                placeholderText: label
-                text: appSettings.gitAuthorEmail
-                inputMethodHints: Qt.ImhEmailCharactersOnly | Qt.ImhNoPredictiveText
-                onTextChanged: appSettings.gitAuthorEmail = text.trim()
+            ValueButton {
+                label: qsTr("Author")
+                value: appSettings.gitAuthorName.length > 0 && appSettings.gitAuthorEmail.length > 0
+                       ? appSettings.gitAuthorName + " <" + appSettings.gitAuthorEmail + ">"
+                       : git.authorKnown ? qsTr("Set in git") : qsTr("None")
+                onClicked: pageStack.push(Qt.resolvedUrl("AuthorDialog.qml"))
             }
 
             TextSwitch {

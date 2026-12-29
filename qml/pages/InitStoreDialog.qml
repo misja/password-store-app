@@ -1,5 +1,6 @@
 import QtQuick 2.0
 import Sailfish.Silica 1.0
+import "../components"
 
 // Writes the .gpg-id of a folder, like pass init
 Dialog {
@@ -9,6 +10,8 @@ Dialog {
     property var keys: []
     property var selected: ({})
     property int selectedCount
+    // Not a binding to git, which would take the fields away while closing
+    property bool authorMissing
     readonly property var current: store.recipients(dir)
 
     function toggle(fingerprint, on) {
@@ -65,11 +68,21 @@ Dialog {
         selectedCount = chosen.length
     }
 
-    canAccept: selectedCount > 0
+    canAccept: selectedCount > 0 && authorFields.complete
 
-    Component.onCompleted: loadKeys()
+    onSelectedChanged: {
+        var own = keys.filter(function(key) { return key.secret && selected[key.fingerprint] })
+        if (own.length === 1)
+            authorFields.suggest(own[0].uid)
+    }
+
+    Component.onCompleted: {
+        authorMissing = !git.authorKnown
+        loadKeys()
+    }
 
     onAccepted: {
+        authorFields.save()
         var ids = Object.keys(selected)
         var initGit = gitSwitch.visible && gitSwitch.checked
         store.init(dir, ids, function(result) {
@@ -135,6 +148,12 @@ Dialog {
                 visible: !git.isRepo && git.available
                 text: qsTr("Track changes with git")
                 checked: true
+            }
+
+            AuthorFields {
+                id: authorFields
+
+                needed: dialog.authorMissing && (git.isRepo || gitSwitch.checked)
             }
         }
 

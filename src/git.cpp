@@ -47,6 +47,13 @@ QString errorText(const QString &output)
     return lines.join(QLatin1Char('\n')).trimmed();
 }
 
+// A commit needs an author, a rebase or merge a committer
+bool isAuthorMissing(const QString &output)
+{
+    return output.contains(QLatin1String("Author identity unknown"))
+            || output.contains(QLatin1String("Committer identity unknown"));
+}
+
 // Entries that conflict between two sides, without .gpg
 struct Conflicts
 {
@@ -127,6 +134,8 @@ Git::Git(const QString &dataDir, QObject *parent)
     , m_program(QStandardPaths::findExecutable(QStringLiteral("git")))
     , m_dataDir(dataDir)
     , m_authMode(QStringLiteral("ssh-key"))
+    , m_authorKnown(true)
+    , m_authorChecks(0)
     , m_rebaseOnPull(true)
     , m_hasUnsynced(false)
     , m_syncWaiting(false)
@@ -193,6 +202,7 @@ void Git::setStorePath(const QString &path)
         });
     }, Callback());
     refreshRemoteUrl();
+    refreshAuthorKnown();
 }
 
 bool Git::isRepo() const
@@ -223,6 +233,7 @@ void Git::setAuthorName(const QString &name)
         return;
     m_authorName = name;
     emit settingsChanged();
+    refreshAuthorKnown();
 }
 
 void Git::setAuthorEmail(const QString &email)
@@ -231,6 +242,7 @@ void Git::setAuthorEmail(const QString &email)
         return;
     m_authorEmail = email;
     emit settingsChanged();
+    refreshAuthorKnown();
 }
 
 void Git::setRebaseOnPull(bool rebase)
@@ -341,6 +353,9 @@ QStringList Git::configArgs() const
     // Give up on an HTTP server that sends nothing for 30 seconds
     args << QStringLiteral("-c") << QStringLiteral("http.lowSpeedLimit=1")
          << QStringLiteral("-c") << QStringLiteral("http.lowSpeedTime=30");
+    // Without this git makes up an author from the names of the user and the
+    // phone, if the phone's name has a domain
+    args << QStringLiteral("-c") << QStringLiteral("user.useConfigOnly=true");
     if (!m_authorName.isEmpty())
         args << QStringLiteral("-c") << QStringLiteral("user.name=") + m_authorName;
     if (!m_authorEmail.isEmpty())
@@ -406,7 +421,8 @@ QVariantMap Git::result(int exitCode, const QString &output)
     QVariantMap map;
     map.insert(QStringLiteral("ok"), exitCode == 0);
     if (exitCode != 0)
-        map.insert(QStringLiteral("error"), errorText(output));
+        map.insert(QStringLiteral("error"), isAuthorMissing(output)
+                   ? tr("Set the git author name and email in settings") : errorText(output));
     return map;
 }
 
@@ -584,6 +600,22 @@ void Git::refreshRemoteUrl()
     });
 }
 
+void Git::refreshAuthorKnown()
+{
+    if (!available())
+        return;
+    // What was asked last counts
+    const int check = ++m_authorChecks;
+    runGit(QStringList() << QStringLiteral("var") << QStringLiteral("GIT_COMMITTER_IDENT"),
+           [this, check](int exitCode, const QString &) {
+        const bool known = exitCode == 0;
+        if (check != m_authorChecks || known == m_authorKnown)
+            return;
+        m_authorKnown = known;
+        emit authorKnownChanged();
+    }, isRepo() ? m_storePath : m_dataDir);
+}
+
 void Git::clone(const QString &url, QJSValue callback)
 {
     const QString storePath = m_storePath;
@@ -618,6 +650,12 @@ void Git::init(QJSValue callback)
             doCommit(QStringList() << QStringLiteral("."), tr("Initialize password store"), done);
         });
     }, jsCallback(callback));
+}
+
+void Git::commitChanges(QJSValue callback)
+{
+    enqueueFor(m_storePath, [this](const Callback &done) { commitAll(tr("Save uncommitted changes"), done); },
+               jsCallback(callback));
 }
 
 void Git::change(const Change &change, const Callback &callback)
@@ -678,15 +716,12 @@ void Git::doCommit(const QStringList &paths, const QString &message, const Callb
                                   || output.contains(QLatin1String("nothing added to commit"))
                                   || output.contains(QLatin1String("no changes added to commit"))))
                 exitCode = 0;
-            QVariantMap map = result(exitCode, output);
-            if (output.contains(QLatin1String("Author identity unknown")))
-                map.insert(QStringLiteral("error"), tr("Set the git author name and email in settings"));
-            callback(map);
+            callback(result(exitCode, output));
         });
     });
 }
 
-void Git::commitAll(const Callback &callback)
+void Git::commitAll(const QString &message, const Callback &callback)
 {
     if (!isRepository(m_workPath)) {
         callback(result(0, QString()));
@@ -694,11 +729,11 @@ void Git::commitAll(const Callback &callback)
     }
     // git wants to know the author even if there is nothing to commit
     runGit(QStringList() << QStringLiteral("status") << QStringLiteral("--porcelain"),
-           [this, callback](int exitCode, const QString &output) {
+           [this, message, callback](int exitCode, const QString &output) {
         if (exitCode == 0 && output.isEmpty())
             callback(result(0, QString()));
         else
-            doCommit(QStringList() << QStringLiteral("."), tr("Sync"), callback);
+            doCommit(QStringList() << QStringLiteral("."), message, callback);
     });
 }
 
@@ -859,11 +894,18 @@ void Git::keepBoth(const QVariantMap &failed, const Callback &callback)
                 return;
             }
             doCommit(copies, tr("Keep both versions of conflicting entries"),
-                     [this, conflicts, done](const QVariantMap &committed) {
-                if (committed.value(QStringLiteral("ok")).toBool())
+                     [this, conflicts, copies, done, callback](const QVariantMap &committed) {
+                if (committed.value(QStringLiteral("ok")).toBool()) {
                     mergeFetched(conflicts.deleted, done);
-                else
-                    done(committed);
+                    return;
+                }
+                // Or every pull until this is solved adds copies
+                runGit(QStringList() << QStringLiteral("reset") << QStringLiteral("-q") << QStringLiteral("--") << copies,
+                       [this, copies, callback, committed](int, const QString &) {
+                    for (const QString &copy : copies)
+                        QFile::remove(QDir(m_workPath).filePath(copy));
+                    callback(committed);
+                });
             });
         });
     });
@@ -958,7 +1000,7 @@ void Git::pull(QJSValue callback)
     enqueueNetwork([this](const Callback &done) {
         const QString workPath = m_storePath;
         // What isn't committed could be lost when a merge has to be undone
-        enqueueFor(workPath, [this](const Callback &committed) { commitAll(committed); },
+        enqueueFor(workPath, [this](const Callback &committed) { commitAll(tr("Sync"), committed); },
                    [this, workPath, done](const QVariantMap &committed) {
             if (committed.value(QStringLiteral("ok")).toBool())
                 fetchAndMerge(workPath, done);
@@ -997,7 +1039,7 @@ void Git::doSync(const Callback &callback)
         return;
     }
     const QString workPath = m_storePath;
-    enqueueFor(workPath, [this](const Callback &done) { commitAll(done); },
+    enqueueFor(workPath, [this](const Callback &done) { commitAll(tr("Sync"), done); },
                [this, workPath, callback](const QVariantMap &committed) {
         if (committed.value(QStringLiteral("ok")).toBool())
             syncFetched(workPath, QVariantMap(), true, callback);

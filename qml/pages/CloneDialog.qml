@@ -7,9 +7,12 @@ Dialog {
 
     readonly property bool missingKey: appSettings.gitAuth === "ssh-key" && !git.hasSshKey
 
-    canAccept: urlField.text.trim().length > 0 && git.available && !missingKey
+    canAccept: urlField.text.trim().length > 0 && git.available && !missingKey && authorFields.complete
+
+    Component.onCompleted: authorFields.needed = !git.authorKnown
 
     onAccepted: {
+        authorFields.save()
         var url = urlField.text.trim()
         app.withGitPassword(function() {
             git.clone(url, function(result) {
@@ -71,6 +74,10 @@ Dialog {
                 text: qsTr("Pick or generate an SSH key to clone")
                 wrapMode: Text.Wrap
                 color: Theme.errorColor
+            }
+
+            AuthorFields {
+                id: authorFields
             }
         }
 
