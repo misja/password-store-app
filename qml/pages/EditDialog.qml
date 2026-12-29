@@ -102,9 +102,10 @@ Dialog {
                 id: nameField
 
                 width: parent.width
-                label: dialog.pathError.length > 0 && text.length > 0 ? dialog.pathError : qsTr("Name")
-                placeholderText: qsTr("Name")
+                label: qsTr("Name")
+                placeholderText: label
                 errorHighlight: dialog.pathError.length > 0 && text.length > 0
+                description: errorHighlight ? dialog.pathError : ""
                 text: dialog.startPath.length > 0 ? store.nameOf(dialog.startPath) : ""
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 focus: dialog.path.length === 0

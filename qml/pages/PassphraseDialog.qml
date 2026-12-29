@@ -33,9 +33,10 @@ Dialog {
 
             width: parent.width
             focus: true
-            label: dialog.errorText.length > 0 ? dialog.errorText : qsTr("Passphrase")
-            placeholderText: qsTr("Passphrase")
+            label: qsTr("Passphrase")
+            placeholderText: label
             errorHighlight: dialog.errorText.length > 0 && text.length === 0
+            description: errorHighlight ? dialog.errorText : ""
             EnterKey.enabled: text.length > 0
             EnterKey.iconSource: "image://theme/icon-m-enter-accept"
             EnterKey.onClicked: dialog.accept()

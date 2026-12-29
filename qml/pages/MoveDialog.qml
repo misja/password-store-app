@@ -33,9 +33,10 @@ Dialog {
             id: nameField
 
             width: parent.width
-            label: dialog.pathError.length > 0 ? dialog.pathError : qsTr("Name")
-            placeholderText: qsTr("Name")
+            label: qsTr("Name")
+            placeholderText: label
             errorHighlight: dialog.pathError.length > 0
+            description: dialog.pathError
             text: store.nameOf(dialog.path)
             inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             EnterKey.iconSource: "image://theme/icon-m-enter-close"

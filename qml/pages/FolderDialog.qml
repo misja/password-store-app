@@ -34,11 +34,10 @@ Dialog {
 
             width: parent.width
             focus: true
-            label: dialog.pathError.length > 0 && text.length > 0 ? dialog.pathError
-                                                                  : dialog.dir.length > 0 ? qsTr("Folder in %1").arg(dialog.dir)
-                                                                                          : qsTr("Folder")
+            label: dialog.dir.length > 0 ? qsTr("Folder in %1").arg(dialog.dir) : qsTr("Folder")
             placeholderText: qsTr("Name")
             errorHighlight: dialog.pathError.length > 0 && text.length > 0
+            description: errorHighlight ? dialog.pathError : ""
             inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             EnterKey.enabled: dialog.canAccept
             EnterKey.iconSource: "image://theme/icon-m-enter-accept"

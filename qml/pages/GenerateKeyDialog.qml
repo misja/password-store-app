@@ -62,9 +62,10 @@ Dialog {
             PasswordField {
                 id: repeatField
                 width: parent.width
-                label: text === passphraseField.text ? qsTr("Repeat passphrase") : qsTr("Passphrases differ")
-                placeholderText: qsTr("Repeat passphrase")
-                errorHighlight: text !== passphraseField.text
+                label: qsTr("Repeat passphrase")
+                placeholderText: label
+                errorHighlight: text.length > 0 && text !== passphraseField.text
+                description: errorHighlight ? qsTr("Passphrases differ") : ""
             }
 
             Label {
