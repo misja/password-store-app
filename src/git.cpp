@@ -243,6 +243,11 @@ QProcessEnvironment Git::environment(const QString &remoteHost) const
     const QString sshDir = m_dataDir + QStringLiteral("/ssh");
     QStringList ssh;
     ssh << QStringLiteral("-F") << QStringLiteral("/dev/null")
+        // A connection can go silent without being closed. The first covers
+        // connecting, the others everything after it.
+        << QStringLiteral("-o") << QStringLiteral("ConnectTimeout=10")
+        << QStringLiteral("-o") << QStringLiteral("ServerAliveInterval=15")
+        << QStringLiteral("-o") << QStringLiteral("ServerAliveCountMax=3")
         << QStringLiteral("-o") << QStringLiteral("StrictHostKeyChecking=accept-new")
         << QStringLiteral("-o") << QStringLiteral("UserKnownHostsFile=") + sshDir + QStringLiteral("/known_hosts");
     if (m_authMode == QLatin1String("password")) {
@@ -280,6 +285,9 @@ QStringList Git::configArgs() const
 {
     QStringList args;
     args << QStringLiteral("-c") << QStringLiteral("credential.helper=");
+    // Give up on an HTTP server that sends nothing for 30 seconds
+    args << QStringLiteral("-c") << QStringLiteral("http.lowSpeedLimit=1")
+         << QStringLiteral("-c") << QStringLiteral("http.lowSpeedTime=30");
     if (!m_authorName.isEmpty())
         args << QStringLiteral("-c") << QStringLiteral("user.name=") + m_authorName;
     if (!m_authorEmail.isEmpty())

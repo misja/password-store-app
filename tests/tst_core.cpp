@@ -12,6 +12,7 @@
 #include <QPainter>
 #include <QFile>
 #include <QProcess>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -1106,6 +1107,24 @@ private slots:
         QCOMPARE(QrScanner::decode(QImage(200, 200, QImage::Format_RGB32)), QStringList());
     }
 
+    // Accepts connections and never answers
+    void silentServer()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        Git git(data.path());
+        setUpGit(git, data.path());
+        const QVariantMap r = call(engine, [&](QJSValue cb) {
+            git.clone(QStringLiteral("ssh://test@127.0.0.1:%1/store").arg(server.serverPort()), cb);
+        });
+        QVERIFY(r.contains("ok"));
+        QVERIFY(!r.value("ok").toBool());
+        QVERIFY2(r.value("error").toString().contains("timed out"), qPrintable(r.value("error").toString()));
+    }
+
     void askPassHost()
     {
         qputenv("PASSWORD_STORE_ASKPASS", "1");
@@ -1127,5 +1146,15 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(CoreTest)
+int main(int argc, char *argv[])
+{
+    // git runs this binary as its ssh, as it does the app
+    const int helper = Git::runHelper(argc, argv);
+    if (helper >= 0)
+        return helper;
+    QCoreApplication app(argc, argv);
+    CoreTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+
 #include "tst_core.moc"

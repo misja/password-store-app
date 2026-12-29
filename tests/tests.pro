@@ -2,7 +2,7 @@
 # Needs gpg on the host for the interoperability tests.
 TEMPLATE = app
 TARGET = tst_core
-QT += testlib qml concurrent
+QT += testlib qml concurrent network
 CONFIG += c++14 testcase link_pkgconfig
 PKGCONFIG += openssl json-c zlib
 
