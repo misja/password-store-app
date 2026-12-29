@@ -91,6 +91,17 @@ Page {
         delegate: ListItem {
             id: listItem
 
+            // Not in the menu, which is gone by the time this happens
+            function remove() {
+                var fingerprint = modelData.fingerprint
+                remorseDelete(function() {
+                    pgp.removeKey(fingerprint, function(result) {
+                        if (!result.ok)
+                            app.notify(result.error)
+                    })
+                })
+            }
+
             contentHeight: column.height + 2 * Theme.paddingMedium
             menu: contextMenu
 
@@ -143,15 +154,7 @@ Page {
                     }
                     MenuItem {
                         text: qsTr("Delete")
-                        onClicked: {
-                            var fingerprint = modelData.fingerprint
-                            listItem.remorseDelete(function() {
-                                pgp.removeKey(fingerprint, function(result) {
-                                    if (!result.ok)
-                                        app.notify(result.error)
-                                })
-                            })
-                        }
+                        onClicked: listItem.remove()
                     }
                 }
             }
