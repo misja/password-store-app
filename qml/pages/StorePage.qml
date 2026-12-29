@@ -210,7 +210,7 @@ Page {
 
             function remove() {
                 remorseDelete(function() {
-                    store.remove(item.path, app.storeResult(qsTr("Deleted %1").arg(item.name)))
+                    store.remove(item.path, "", app.storeResult(qsTr("Deleted %1").arg(item.name)))
                 })
             }
 

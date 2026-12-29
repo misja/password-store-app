@@ -164,6 +164,8 @@ ApplicationWindow {
                 notify(result.error)
             else if (result.gitError)
                 notify(qsTr("Saved, but not committed: %1").arg(result.gitError))
+            else if (conflictText(result))
+                notify(conflictText(result))
             else if (doneText)
                 notify(doneText)
         }
@@ -172,11 +174,11 @@ ApplicationWindow {
     // These aren't in the pages that ask, which close while a change waits for
     // git. entryPage, if there is one, must not show or edit the old content.
 
-    // edit has path, content, originalPath, and dir for a new entry
+    // edit has path, content, originalPath and its blob, and dir for a new entry
     function save(edit, entryPage) {
         if (isAlive(entryPage))
             entryPage.clear()
-        store.save(edit.path, edit.content, edit.originalPath, function(result) {
+        store.save(edit.path, edit.content, edit.originalPath, edit.blob, function(result) {
             if (!result.ok) {
                 notify(result.error)
                 // Give the edits back instead of losing them
@@ -185,6 +187,7 @@ ApplicationWindow {
                     path: edit.originalPath,
                     dir: edit.dir,
                     content: edit.content,
+                    blob: edit.blob,
                     entryPage: entryPage,
                     initialName: edit.path
                 })
@@ -194,20 +197,25 @@ ApplicationWindow {
                 return
             }
             storeResult(edit.originalPath.length === 0 ? qsTr("Saved %1").arg(edit.path) : "")(result)
-            if (isAlive(entryPage)) {
-                entryPage.path = edit.path
-                entryPage.show(edit.content)
+            if (!isAlive(entryPage))
+                return
+            // Both versions were kept, this page is the entry's
+            if (result.path !== edit.path) {
+                entryPage.reload(edit.path)
+                return
             }
+            entryPage.path = edit.path
+            entryPage.show(edit.content, result.blob)
         })
     }
 
-    function move(from, to, entryPage) {
+    function move(from, to, blob, entryPage) {
         if (isAlive(entryPage))
             entryPage.clear()
-        store.move(from, to, function(result) {
+        store.move(from, to, blob, function(result) {
             // Re-encrypting for the new folder's keys needs them decrypted
             if (result.needPassphrase) {
-                askPassphrase(result, function() { move(from, to, entryPage) }, function() {
+                askPassphrase(result, function() { move(from, to, blob, entryPage) }, function() {
                     if (isAlive(entryPage))
                         entryPage.reload(from)
                 })

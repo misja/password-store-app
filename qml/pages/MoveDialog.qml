@@ -5,6 +5,8 @@ Dialog {
     id: dialog
 
     property string path
+    // The version of the entry the user saw, if any
+    property string blob
     property Item entryPage
     readonly property bool isFolder: store.isFolder(path)
     readonly property string newPath: store.join(folderBox.folder, nameField.text.trim())
@@ -17,7 +19,7 @@ Dialog {
 
     canAccept: pathError.length === 0 && newPath !== path
 
-    onAccepted: app.move(path, newPath, entryPage)
+    onAccepted: app.move(path, newPath, blob, entryPage)
 
     Column {
         width: parent.width

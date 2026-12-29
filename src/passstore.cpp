@@ -32,7 +32,7 @@ bool isRegularFile(const QString &file)
 }
 
 // Like git hash-object
-QString blobOf(const QString &path)
+QString fileBlob(const QString &path)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
@@ -340,6 +340,27 @@ QString PassStore::entryOfVersion(const QString &path) const
     return path;
 }
 
+QString PassStore::newVersion(const QString &path) const
+{
+    const QString entry = entryOfVersion(path);
+    QDateTime time = QDateTime::currentDateTime();
+    for (;; time = time.addSecs(1)) {
+        const QString version = entry + time.toString(QStringLiteral("'-conflict-'yyyyMMdd-HHmmss"));
+        if (!QFileInfo(entryFile(version)).exists())
+            return version;
+    }
+}
+
+QString PassStore::blobOf(const QString &path) const
+{
+    return fileBlob(entryFile(path));
+}
+
+QString PassStore::checkBlob(const QString &path, const QString &blob) const
+{
+    return blob.isEmpty() || blob == blobOf(path) ? QString() : tr("%1 has changed").arg(path);
+}
+
 QVariantList PassStore::versions(const QString &path) const
 {
     const QString entry = entryOfVersion(path);
@@ -358,7 +379,7 @@ QVariantList PassStore::versions(const QString &path) const
     for (const QString &version : paths) {
         QVariantMap map;
         map.insert(QStringLiteral("path"), version);
-        map.insert(QStringLiteral("blob"), blobOf(entryFile(version)));
+        map.insert(QStringLiteral("blob"), fileBlob(entryFile(version)));
         versions << map;
     }
     return versions;
@@ -467,8 +488,13 @@ QStringList PassStore::entriesIn(const QString &path) const
 void PassStore::decrypt(const QString &path, QJSValue callback)
 {
     markUsed(path);
-    m_pgp->decrypt(entryFile(path), [callback](const QVariantMap &result) {
-        JsCallback::call(callback, result);
+    // If the file changes from here on, blob is the older one and a change
+    // to the entry keeps both
+    const QString blob = blobOf(path);
+    m_pgp->decrypt(entryFile(path), [callback, blob](const QVariantMap &result) {
+        QVariantMap map = result;
+        map.insert(QStringLiteral("blob"), blob);
+        JsCallback::call(callback, map);
     });
 }
 
@@ -521,9 +547,10 @@ void PassStore::change(const Git::Change &change, QJSValue callback)
     }, [callback](const QVariantMap &result) { JsCallback::call(callback, result); });
 }
 
-void PassStore::save(const QString &path, const QString &content, const QString &originalPath, QJSValue callback)
+void PassStore::save(const QString &path, const QString &content, const QString &originalPath,
+                     const QString &blob, QJSValue callback)
 {
-    change([this, path, content, originalPath](const Git::Changed &changed) {
+    change([this, path, content, originalPath, blob](const Git::Changed &changed) {
         const bool renamed = !originalPath.isEmpty() && originalPath != path;
         QString error = validatePath(path);
         if (error.isEmpty() && (originalPath.isEmpty() || renamed) && exists(path))
@@ -535,20 +562,36 @@ void PassStore::save(const QString &path, const QString &content, const QString 
             return;
         }
 
-        m_pgp->encrypt(entryFile(path), recipients(path), content,
-                       [this, path, originalPath, renamed, changed](const QVariantMap &result) {
+        // Changed by a sync since the user opened it. If it was deleted, the
+        // edit brings it back.
+        const bool conflict = !originalPath.isEmpty() && exists(originalPath)
+                && !checkBlob(originalPath, blob).isEmpty();
+        const QString target = conflict && !renamed ? newVersion(path) : path;
+        const bool replaces = renamed && !conflict && exists(originalPath);
+        m_pgp->encrypt(entryFile(target), recipients(target), content,
+                       [this, path, target, originalPath, renamed, conflict, replaces, changed](const QVariantMap &result) {
             if (!result.value(QStringLiteral("ok")).toBool()) {
                 changed(result, QStringList(), QString());
                 return;
             }
             markUsed(path);
+            QVariantMap saved = success();
+            saved.insert(QStringLiteral("path"), target);
+            saved.insert(QStringLiteral("blob"), blobOf(target));
             QStringList paths;
-            paths << path + Extension;
+            paths << target + Extension;
             QString message;
-            if (renamed) {
-                QFile::remove(entryFile(originalPath));
+            if (conflict) {
+                saved.insert(renamed ? QStringLiteral("notDeleted") : QStringLiteral("keptBoth"),
+                             QStringList() << (renamed ? originalPath : entryOfVersion(path)));
+                message = tr("Keep both versions of %1.").arg(originalPath);
+            } else if (renamed) {
+                // git doesn't know the path if a sync deleted it
+                if (replaces) {
+                    QFile::remove(entryFile(originalPath));
+                    paths << originalPath + Extension;
+                }
                 forgetUsed(originalPath);
-                paths << originalPath + Extension;
                 message = tr("Rename %1 to %2.").arg(originalPath, path);
             } else if (originalPath.isEmpty()) {
                 message = tr("Add password for %1 using Password Store for Sailfish OS.").arg(path);
@@ -556,7 +599,7 @@ void PassStore::save(const QString &path, const QString &content, const QString 
                 message = tr("Edit password for %1 using Password Store for Sailfish OS.").arg(path);
             }
             refresh();
-            changed(success(), paths, message);
+            changed(saved, paths, message);
         });
     }, callback);
 }
@@ -576,9 +619,15 @@ void PassStore::createFolder(const QString &path, QJSValue callback)
     JsCallback::call(callback, success());
 }
 
-void PassStore::move(const QString &from, const QString &to, QJSValue callback)
+void PassStore::move(const QString &from, const QString &to, const QString &blob, QJSValue callback)
 {
-    change([this, from, to](const Git::Changed &changed) { doMove(from, to, changed); }, callback);
+    change([this, from, to, blob](const Git::Changed &changed) {
+        const QString error = checkBlob(from, blob);
+        if (error.isEmpty())
+            doMove(from, to, changed);
+        else
+            changed(failure(error), QStringList(), QString());
+    }, callback);
 }
 
 void PassStore::doMove(const QString &from, const QString &to, const Git::Changed &changed)
@@ -694,10 +743,12 @@ void PassStore::finishMove(const QString &from, const QString &to, const QString
     changed(success(), QStringList() << from + suffix << to + suffix, tr("Rename %1 to %2.").arg(from, to));
 }
 
-void PassStore::remove(const QString &path, QJSValue callback)
+void PassStore::remove(const QString &path, const QString &blob, QJSValue callback)
 {
-    change([this, path](const Git::Changed &changed) {
-        const QString error = validatePath(path);
+    change([this, path, blob](const Git::Changed &changed) {
+        QString error = validatePath(path);
+        if (error.isEmpty())
+            error = checkBlob(path, blob);
         if (!error.isEmpty()) {
             changed(failure(error), QStringList(), QString());
             return;

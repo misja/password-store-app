@@ -7,6 +7,8 @@ Page {
 
     property string path
     property string content
+    // The version of the entry that content is from
+    property string blob
     property var entry
     property bool loading: true
     property string errorText
@@ -24,13 +26,17 @@ Page {
                 close()
                 return
             }
+            blob = result.blob
             if (!result.ok) {
                 errorText = result.error
+                loadOutdated()
                 return
             }
-            show(result.text)
+            show(result.text, result.blob)
             if (!again && appSettings.copyOnDecrypt && entry.hasPassword)
                 app.copy(entry.password, qsTr("Password"))
+            // Changed while it was decrypted
+            loadOutdated()
         }, page)
     }
 
@@ -49,8 +55,32 @@ Page {
     }
 
     function loadOutdated() {
-        if (outdated && status === PageStatus.Active)
+        if (loading && !outdated || status !== PageStatus.Active)
+            return
+        var now = store.blobOf(path)
+        if (now.length === 0)
+            close()
+        else if (outdated)
             load(true)
+        else if (blob.length > 0 && now !== blob)
+            loadChanged()
+    }
+
+    // A sync changed the entry. Don't ask for a passphrase, the user did nothing.
+    function loadChanged() {
+        clear()
+        store.decrypt(path, function(result) {
+            if (!app.isAlive(page))
+                return
+            blob = result.blob
+            if (result.ok) {
+                show(result.text, result.blob)
+                loadOutdated()
+            } else {
+                loading = false
+                errorText = result.needPassphrase ? qsTr("The entry has changed. Pull down to decrypt it again.") : result.error
+            }
+        })
     }
 
     // pop(page) would pop the pages above this one, not this one. That
@@ -62,9 +92,10 @@ Page {
         pageStack.pop(pageStack.previousPage(page))
     }
 
-    function show(text) {
+    function show(text, textBlob) {
         loading = false
         outdated = false
+        blob = textBlob
         content = text
         entry = entryParser.parse(text)
         if (appSettings.otpOnCover && entry.hasTotp)
@@ -74,6 +105,11 @@ Page {
     allowedOrientations: Orientation.All
     Component.onCompleted: load()
     onStatusChanged: loadOutdated()
+
+    Connections {
+        target: store
+        onChanged: page.loadOutdated()
+    }
 
     // Like Android Password Store, close the entry when the clipboard clears
     Timer {
@@ -93,15 +129,20 @@ Page {
                 text: qsTr("Delete")
                 onClicked: {
                     var path = page.path
+                    var blob = page.blob
                     remorse.execute(qsTr("Deleting %1").arg(store.nameOf(path)), function() {
-                        store.remove(path, app.storeResult(""))
+                        store.remove(path, blob, app.storeResult(""))
                         page.close()
                     })
                 }
             }
             MenuItem {
                 text: qsTr("Move or rename")
-                onClicked: pageStack.push(Qt.resolvedUrl("MoveDialog.qml"), { path: page.path, entryPage: page })
+                onClicked: pageStack.push(Qt.resolvedUrl("MoveDialog.qml"), {
+                    path: page.path,
+                    blob: page.blob,
+                    entryPage: page
+                })
             }
             MenuItem {
                 text: page.entry ? qsTr("Edit") : qsTr("Decrypt")
@@ -114,6 +155,7 @@ Page {
                     pageStack.push(Qt.resolvedUrl("EditDialog.qml"), {
                         path: page.path,
                         content: page.content,
+                        blob: page.blob,
                         entryPage: page
                     })
                 }

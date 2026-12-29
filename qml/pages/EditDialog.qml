@@ -10,6 +10,8 @@ Dialog {
     // Folder a new entry goes in
     property string dir
     property string content
+    // The version of the entry that content is from
+    property string blob
     property Item entryPage
     // Path typed before, when saving failed
     property string initialName
@@ -60,6 +62,7 @@ Dialog {
             path: newPath,
             content: entryParser.joinForEdit(passwordField.text, extraArea.text, parts.line, parts.prefix),
             originalPath: path,
+            blob: blob,
             dir: dir
         }, entryPage)
     }

@@ -396,11 +396,11 @@ private slots:
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
         QVERIFY(git.isRepo());
 
-        r = call(engine, [&](QJSValue cb) { store.save("web/example.com", "pw1\nuser: me\n", "", cb); });
+        r = call(engine, [&](QJSValue cb) { store.save("web/example.com", "pw1\nuser: me\n", "", "", cb); });
         QVERIFY2(r.value("ok").toBool() && !r.contains("gitError"), qPrintable(r.value("gitError").toString()));
-        r = call(engine, [&](QJSValue cb) { store.save("web/example.com", "x\n", "", cb); });
+        r = call(engine, [&](QJSValue cb) { store.save("web/example.com", "x\n", "", "", cb); });
         QVERIFY(!r.value("ok").toBool());
-        r = call(engine, [&](QJSValue cb) { store.save("bank", "pw2\n", "", cb); });
+        r = call(engine, [&](QJSValue cb) { store.save("bank", "pw2\n", "", "", cb); });
         QVERIFY(r.value("ok").toBool());
 
         const QVariantList root = store.list("", PassStore::FolderFirst, false);
@@ -415,13 +415,13 @@ private slots:
         r = call(engine, [&](QJSValue cb) { store.decrypt("web/example.com", cb); });
         QCOMPARE(r.value("text").toString(), QStringLiteral("pw1\nuser: me\n"));
 
-        r = call(engine, [&](QJSValue cb) { store.save("web/example.org", "pw3\n", "web/example.com", cb); });
+        r = call(engine, [&](QJSValue cb) { store.save("web/example.org", "pw3\n", "web/example.com", "", cb); });
         QVERIFY(r.value("ok").toBool() && !r.contains("gitError"));
         QVERIFY(!store.exists("web/example.com"));
-        r = call(engine, [&](QJSValue cb) { store.move("web", "sites", cb); });
+        r = call(engine, [&](QJSValue cb) { store.move("web", "sites", "", cb); });
         QVERIFY(r.value("ok").toBool() && !r.contains("gitError"));
         QVERIFY(store.exists("sites/example.org"));
-        r = call(engine, [&](QJSValue cb) { store.remove("bank", cb); });
+        r = call(engine, [&](QJSValue cb) { store.remove("bank", "", cb); });
         QVERIFY(r.value("ok").toBool() && !r.contains("gitError"));
 
         const QString storePath = data.filePath("store");
@@ -445,7 +445,7 @@ private slots:
         r = call(engine, [&](QJSValue cb) { other.clone(remote, cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
         QVERIFY(otherStore.initialized());
-        r = call(engine, [&](QJSValue cb) { otherStore.save("new", "pw4\n", "", cb); });
+        r = call(engine, [&](QJSValue cb) { otherStore.save("new", "pw4\n", "", "", cb); });
         QVERIFY(r.value("ok").toBool());
         r = call(engine, [&](QJSValue cb) { other.sync(cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
@@ -461,16 +461,16 @@ private slots:
         engine.globalObject().setProperty("results", engine.newArray());
         const QJSValue collect = engine.evaluate("(function(r) { results.push(r); })");
         git.sync(collect);
-        store.save("queued", "pw5\n", "", collect);
+        store.save("queued", "pw5\n", "", "", collect);
         QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 2, 30000);
         QVERIFY(engine.evaluate("results[0].ok && results[1].ok && !results[1].gitError").toBool());
         QCOMPARE(run(storePath, QStringList() << "status" << "--porcelain"), QString());
 
         // Both phones change the same entry: both versions can be decrypted
-        r = call(engine, [&](QJSValue cb) { otherStore.save("new", "other\n", "new", cb); });
+        r = call(engine, [&](QJSValue cb) { otherStore.save("new", "other\n", "new", "", cb); });
         r = call(engine, [&](QJSValue cb) { other.sync(cb); });
         QVERIFY(r.value("ok").toBool());
-        r = call(engine, [&](QJSValue cb) { store.save("new", "mine\n", "new", cb); });
+        r = call(engine, [&](QJSValue cb) { store.save("new", "mine\n", "new", "", cb); });
         r = call(engine, [&](QJSValue cb) { git.sync(cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
         QCOMPARE(r.value("keptBoth").toStringList(), QStringList() << "new");
@@ -490,9 +490,9 @@ private slots:
         QVERIFY(QFile::link(data.filePath("outside"), storePath + "/evil"));
         QVERIFY(!store.validatePath("evil").isEmpty());
         QVERIFY(!store.validatePath("evil/x").isEmpty());
-        r = call(engine, [&](QJSValue cb) { store.remove("evil", cb); });
+        r = call(engine, [&](QJSValue cb) { store.remove("evil", "", cb); });
         QVERIFY(!r.value("ok").toBool());
-        r = call(engine, [&](QJSValue cb) { store.save("evil/x", "pw\n", "", cb); });
+        r = call(engine, [&](QJSValue cb) { store.save("evil/x", "pw\n", "", "", cb); });
         QVERIFY(!r.value("ok").toBool());
         QVERIFY(QFile::exists(data.filePath("outside/keep")));
         QVERIFY(!QFile::exists(data.filePath("outside/x.gpg")));
@@ -1078,10 +1078,10 @@ private slots:
         const QJSValue collect = engine.evaluate("(function(r) { results.push(r); })");
         git.sync(collect);
         QTRY_VERIFY_WITH_TIMEOUT(git.busy() && QFileInfo::exists(data.filePath("merging")), 10000);
-        store.save("new", "pw\n", "", collect);
-        store.move("x", "y", collect);
-        store.remove("d", collect);
-        store.save("b", "edit\n", "b", collect);
+        store.save("new", "pw\n", "", "", collect);
+        store.move("x", "y", "", collect);
+        store.remove("d", "", collect);
+        store.save("b", "edit\n", "b", "", collect);
         QVERIFY(store.exists("d") && store.exists("x/e") && !store.exists("new"));
         QVERIFY(files(path).contains("b.gpg=base"));
         QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 5, 30000);
@@ -1092,6 +1092,93 @@ private slots:
         QCOMPARE(files(path).contains("a-conflict-TIME.gpg=phone"), conflict);
         const QVariantMap r = call(engine, [&](QJSValue cb) { store.decrypt("b", cb); });
         QCOMPARE(r.value("text").toString(), QStringLiteral("edit\n"));
+    }
+
+    // An entry changed by a sync after the user opened it
+    void changeOutdated()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        Pgp pgp(data.filePath("keys"));
+        const QString fpr = call(engine, [&](QJSValue cb) { pgp.generateKey("Phone <phone@example.com>", "", cb); })
+                .value("fingerprint").toString();
+        Git git(data.path());
+        PassStore store(path, &pgp, &git);
+        setUpGit(git, data.path());
+        call(engine, [&](QJSValue cb) { store.init("", QStringList() << fpr, cb); });
+        call(engine, [&](QJSValue cb) { git.init(cb); });
+        const auto save = [&](const QString &to, const QString &text, const QString &from, const QString &blob) {
+            return call(engine, [&](QJSValue cb) { store.save(to, text, from, blob, cb); });
+        };
+        const auto text = [&](const QString &entry) {
+            return call(engine, [&](QJSValue cb) { store.decrypt(entry, cb); }).value("text").toString();
+        };
+        const QString old = save("a", "1\n", "", "").value("blob").toString();
+        QCOMPARE(call(engine, [&](QJSValue cb) { store.decrypt("a", cb); }).value("blob").toString(), old);
+        QCOMPARE(old, run(path, QStringList() << "rev-parse" << "HEAD:a.gpg"));
+        // An entry that links to another one isn't taken for deleted
+        QVERIFY(QFile::link("a.gpg", path + "/link.gpg"));
+        QCOMPARE(store.blobOf("link"), old);
+        QVERIFY(QFile::remove(path + "/link.gpg"));
+
+        // A second edit starts from the first
+        QVariantMap r = save("a", "2\n", "a", old);
+        QCOMPARE(r.value("path").toString(), QStringLiteral("a"));
+        r = save("a", "3\n", "a", r.value("blob").toString());
+        QCOMPARE(r.value("path").toString(), QStringLiteral("a"));
+        QCOMPARE(text("a"), QStringLiteral("3\n"));
+
+        // Both stay, also twice in one second
+        for (int i = 1; i <= 2; ++i) {
+            r = save("a", QString("edit %1\n").arg(i), "a", old);
+            QVERIFY(r.value("ok").toBool() && !r.contains("gitError"));
+            QCOMPARE(r.value("keptBoth").toStringList(), QStringList() << "a");
+            QCOMPARE(text(r.value("path").toString()), QString("edit %1\n").arg(i));
+            QCOMPARE(text("a"), QStringLiteral("3\n"));
+            QCOMPARE(store.versions("a").size(), i + 1);
+        }
+        QCOMPARE(store.conflicted(), QStringList() << "a");
+
+        // Renamed: the old one stays too
+        r = save("b", "renamed\n", "a", old);
+        QCOMPARE(r.value("notDeleted").toStringList(), QStringList() << "a");
+        QCOMPARE(text("b"), QStringLiteral("renamed\n"));
+        QCOMPARE(text("a"), QStringLiteral("3\n"));
+
+        // Not what the user saw, so not removed or moved
+        r = call(engine, [&](QJSValue cb) { store.remove("a", old, cb); });
+        QVERIFY(r.value("error").toString().contains("has changed"));
+        r = call(engine, [&](QJSValue cb) { store.move("a", "c", old, cb); });
+        QVERIFY(r.value("error").toString().contains("has changed"));
+        QCOMPARE(text("a"), QStringLiteral("3\n"));
+
+        // Deleted meanwhile: the edit brings it back
+        r = call(engine, [&](QJSValue cb) { store.remove("b", store.blobOf("b"), cb); });
+        QVERIFY(r.value("ok").toBool());
+        r = save("b", "back\n", "b", old);
+        QCOMPARE(r.value("path").toString(), QStringLiteral("b"));
+        QCOMPARE(text("b"), QStringLiteral("back\n"));
+
+        // The same for one that also gets another name
+        r = save("b2", "back again\n", "gone", old);
+        QVERIFY(r.value("ok").toBool() && !r.contains("gitError"));
+        QCOMPARE(text("b2"), QStringLiteral("back again\n"));
+        QVERIFY(isSettled(path));
+
+        // A new entry that got the same name meanwhile
+        r = save("b", "new\n", "", "");
+        QVERIFY(!r.value("ok").toBool());
+        QCOMPARE(text("b"), QStringLiteral("back\n"));
+        QVERIFY(isSettled(path));
+
+        // Closing the app finishes a save, and a second one behind it
+        store.save("e", "last\n", "", "", QJSValue());
+        store.save("f", "last\n", "", "", QJSValue());
+        git.finish();
+        QVERIFY(store.exists("e") && store.exists("f"));
+        QVERIFY(isSettled(path));
     }
 
     // A rebase or merge in a terminal, with its conflict solved: a sync must
@@ -1442,23 +1529,23 @@ private slots:
         call(engine, [&](QJSValue cb) { store.init("team", QStringList() << grouped, cb); });
         QCOMPARE(store.recipients("team/x"), QStringList() << grouped);
 
-        r = call(engine, [&](QJSValue cb) { store.save("team/x", "shared\n", "", cb); });
+        r = call(engine, [&](QJSValue cb) { store.save("team/x", "shared\n", "", "", cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
-        r = call(engine, [&](QJSValue cb) { store.save("team/y", "also shared\n", "", cb); });
+        r = call(engine, [&](QJSValue cb) { store.save("team/y", "also shared\n", "", "", cb); });
 
         // The folder takes its .gpg-id along, nothing to re-encrypt
         QFile y(data.filePath("store/team/y.gpg"));
         QVERIFY(y.open(QIODevice::ReadOnly));
         const QByteArray before = y.readAll();
         y.close();
-        r = call(engine, [&](QJSValue cb) { store.move("team", "groups/team", cb); });
+        r = call(engine, [&](QJSValue cb) { store.move("team", "groups/team", "", cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
         QFile movedY(data.filePath("store/groups/team/y.gpg"));
         QVERIFY(movedY.open(QIODevice::ReadOnly));
         QCOMPARE(movedY.readAll(), before);
 
         // Out of the team folder, x is re-encrypted for my key only
-        r = call(engine, [&](QJSValue cb) { store.move("groups/team/x", "x", cb); });
+        r = call(engine, [&](QJSValue cb) { store.move("groups/team/x", "x", "", cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
         QVERIFY(store.exists("x"));
         QVERIFY(!QFile::exists(data.filePath("store/x.gpg.reencrypt")));
@@ -1470,7 +1557,7 @@ private slots:
         QVERIFY(!r.value("ok").toBool());
 
         // Without the team key, moving y back can't re-encrypt, so nothing moves
-        r = call(engine, [&](QJSValue cb) { store.move("groups/team/y", "y", cb); });
+        r = call(engine, [&](QJSValue cb) { store.move("groups/team/y", "y", "", cb); });
         QVERIFY(!r.value("ok").toBool());
         QVERIFY(store.exists("groups/team/y"));
         QVERIFY(!store.exists("y"));

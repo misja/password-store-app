@@ -65,21 +65,29 @@ public:
     // then the copies conflicts left, named with -conflict- and the time.
     // Items: path, blob (git's name for the content)
     Q_INVOKABLE QVariantList versions(const QString &path) const;
+    // git's name for the content of an entry, empty if there is none
+    Q_INVOKABLE QString blobOf(const QString &path) const;
     // All folders, for picking a move target
     Q_INVOKABLE QStringList folders() const;
 
     // All callback results have ok and error, and needPassphrase and keyName
     // when the key passphrase is needed
-    // Result also: text
+    // Result also: text, and blob, git's name for the content of the file.
+    // Given back when changing the entry, it tells whether that is still the
+    // version the user saw. Empty for not checking.
     Q_INVOKABLE void decrypt(const QString &path, QJSValue callback);
     // Saves content to path. originalPath is the entry being edited, or empty
-    // for a new one; a different path renames it.
+    // for a new one; a different path renames it. If the entry isn't blob any
+    // more, it stays and content is saved next to it.
+    // Result also: path and blob of what was saved, and as for a conflict
+    // keptBoth, or notDeleted when renaming.
     Q_INVOKABLE void save(const QString &path, const QString &content, const QString &originalPath,
-                          QJSValue callback);
+                          const QString &blob, QJSValue callback);
     Q_INVOKABLE void createFolder(const QString &path, QJSValue callback);
-    // Like pass mv, re-encrypts entries for the .gpg-id of their new folder
-    Q_INVOKABLE void move(const QString &from, const QString &to, QJSValue callback);
-    Q_INVOKABLE void remove(const QString &path, QJSValue callback);
+    // Like pass mv, re-encrypts entries for the .gpg-id of their new folder.
+    // This and remove fail if the entry isn't blob any more.
+    Q_INVOKABLE void move(const QString &from, const QString &to, const QString &blob, QJSValue callback);
+    Q_INVOKABLE void remove(const QString &path, const QString &blob, QJSValue callback);
     // Makes the version at path the entry and removes the others. Does
     // nothing if the versions aren't the given ones any more.
     Q_INVOKABLE void chooseVersion(const QString &path, const QVariantList &versions, QJSValue callback);
@@ -96,6 +104,10 @@ private:
     QString entryFile(const QString &path) const;
     // The entry that path is a conflict's copy of, or path itself
     QString entryOfVersion(const QString &path) const;
+    // A name that is free for another version of the entry
+    QString newVersion(const QString &path) const;
+    // An error if the entry isn't blob any more
+    QString checkBlob(const QString &path, const QString &blob) const;
     void markUsed(const QString &path) const;
     qint64 lastUsed(const QString &path) const;
     void moveUsed(const QString &from, const QString &to) const;
