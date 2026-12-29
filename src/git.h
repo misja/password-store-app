@@ -65,7 +65,9 @@ class Git : public QObject
 
 public:
     typedef std::function<void(const QVariantMap &result)> Callback;
-    typedef std::function<QString()> Change;
+    // What a change did: result, and if ok the paths to commit and the message
+    typedef std::function<void(const QVariantMap &result, const QStringList &paths, const QString &message)> Changed;
+    typedef std::function<void(const Changed &changed)> Change;
 
     Git(const QString &dataDir, QObject *parent = nullptr);
 
@@ -99,16 +101,18 @@ public:
     QString remoteUrl() const { return m_remoteUrl; }
     QString remoteUrlDisplay() const;
 
-    // Stages paths and commits them, does nothing outside a git repository.
     // Operations on the store's files run one at a time, in the order they
-    // were asked for. They don't wait for the network.
-    void commit(const QStringList &paths, const QString &message, const Callback &callback);
-    // Commits paths as they are, then runs change and commits again, without
-    // another operation in between. All that change removes is in the history.
-    // change returns an error if it did nothing. Result also: gitError, when
-    // only the last commit failed.
-    void commitChange(const QStringList &paths, const Change &change, const QString &message,
-                      const Callback &callback);
+    // were asked for. They don't wait for the network. Outside a git
+    // repository the files change just the same.
+
+    // Runs change, which can take its time but must not ask the user for
+    // anything, and commits what it did. Files in the store are only changed
+    // this way, so never while git changes them. Gives change's result, with
+    // gitError if only the commit failed.
+    void change(const Change &change, const Callback &callback);
+    // Commits paths as they are first, so all that change removes is in the
+    // history
+    void commitAndChange(const QStringList &paths, const Change &change, const Callback &callback);
 
     // All callback results have ok and error. Pull and sync also name
     // the entries that conflicted: keptBoth were changed on both sides, and
@@ -118,7 +122,6 @@ public:
     Q_INVOKABLE void pull(QJSValue callback);
     Q_INVOKABLE void push(QJSValue callback);
     Q_INVOKABLE void sync(QJSValue callback);
-    Q_INVOKABLE void commit(const QStringList &paths, const QString &message, QJSValue callback);
     // Result: entries [{hash, author, time, message}]
     Q_INVOKABLE void log(QJSValue callback);
     // When a file with the content of blob was first committed. Result: time
@@ -175,6 +178,7 @@ private:
                       const std::function<void(const QString &remote, const QString &branch)> &next);
     void doCommit(const QStringList &paths, const QString &message, const Callback &callback);
     void commitAll(const Callback &callback);
+    void doChange(const Change &change, const Callback &callback);
     // fetch and push run in the network queue, merge in the other one
     void fetch(const QString &workPath, const std::function<void(const QVariantMap &result, bool hasUpstream)> &callback);
     void merge(bool hasUpstream, const Callback &callback);

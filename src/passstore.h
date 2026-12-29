@@ -1,6 +1,8 @@
 #ifndef PASSSTORE_H
 #define PASSSTORE_H
 
+#include "git.h"
+
 #include <QJSValue>
 #include <QObject>
 #include <QString>
@@ -9,7 +11,6 @@
 
 #include <memory>
 
-class Git;
 class Pgp;
 
 // The password store on disk. Entry paths are relative to the store root
@@ -109,18 +110,21 @@ private:
     struct MoveJob {
         QString from;
         QString to;
-        QJSValue callback;
+        Git::Changed changed;
         QStringList entries;
         QList<QStringList> recipients;
         QStringList texts;
         int encrypted = 0;
     };
+    void doMove(const QString &from, const QString &to, const Git::Changed &changed);
     void moveDecrypt(const std::shared_ptr<MoveJob> &job);
     void moveEncrypt(const std::shared_ptr<MoveJob> &job);
     void moveAbort(const std::shared_ptr<MoveJob> &job, const QVariantMap &result);
-    void finishMove(const QString &from, const QString &to, const QStringList &reencrypted, QJSValue callback);
+    void finishMove(const QString &from, const QString &to, const QStringList &reencrypted,
+                    const Git::Changed &changed);
     void sort(QVariantList &items, int sortOrder) const;
-    void commit(const QStringList &paths, const QString &message, QJSValue callback);
+    // Runs change between git's operations, unless the store folder has changed
+    void change(const Git::Change &change, QJSValue callback);
 
     QString m_defaultRootPath;
     QString m_rootPath;

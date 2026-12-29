@@ -52,6 +52,13 @@ QVariantMap failure(const QString &error)
     return result;
 }
 
+QVariantMap success()
+{
+    QVariantMap result;
+    result.insert(QStringLiteral("ok"), true);
+    return result;
+}
+
 // Names of used entries aren't kept in the settings file, only their hashes
 QString usedKey(const QString &path)
 {
@@ -478,79 +485,80 @@ void PassStore::chooseVersion(const QString &path, const QVariantList &versions,
         JsCallback::call(callback, failure(error));
         return;
     }
+    QStringList files;
+    for (const QString &version : paths)
+        files << version + Extension;
 
-    const Git::Change change = [this, path, versions, paths, entry]() {
-        if (this->versions(entry) != versions)
-            return tr("The versions of %1 have changed").arg(entry);
+    const Git::Change change = [this, path, versions, paths, files, entry](const Git::Changed &changed) {
+        if (this->versions(entry) != versions) {
+            changed(failure(tr("The versions of %1 have changed").arg(entry)), QStringList(), QString());
+            return;
+        }
         if (path != entry && ::rename(QFile::encodeName(entryFile(path)).constData(),
-                                      QFile::encodeName(entryFile(entry)).constData()) != 0)
-            return tr("Could not replace %1").arg(entry);
+                                      QFile::encodeName(entryFile(entry)).constData()) != 0) {
+            changed(failure(tr("Could not replace %1").arg(entry)), QStringList(), QString());
+            return;
+        }
         for (const QString &copy : paths.mid(1)) {
             QFile::remove(entryFile(copy));
             forgetUsed(copy);
         }
         refresh();
-        return QString();
+        changed(success(), files, tr("Choose a version of %1.").arg(entry));
     };
-    QStringList files;
-    for (const QString &version : paths)
-        files << version + Extension;
-    m_git->commitChange(files, change, tr("Choose a version of %1.").arg(entry),
-                        [callback](const QVariantMap &result) { JsCallback::call(callback, result); });
+    m_git->commitAndChange(files, change,
+                           [callback](const QVariantMap &result) { JsCallback::call(callback, result); });
 }
 
-void PassStore::commit(const QStringList &paths, const QString &message, QJSValue callback)
+void PassStore::change(const Git::Change &change, QJSValue callback)
 {
-    refresh();
-    m_git->commit(paths, message, [callback](const QVariantMap &result) {
-        // The change itself is done, only report the commit failing
-        QVariantMap map;
-        map.insert(QStringLiteral("ok"), true);
-        if (!result.value(QStringLiteral("ok")).toBool())
-            map.insert(QStringLiteral("gitError"), result.value(QStringLiteral("error")));
-        JsCallback::call(callback, map);
-    });
+    const QString rootPath = m_rootPath;
+    m_git->change([this, rootPath, change](const Git::Changed &changed) {
+        if (m_rootPath == rootPath)
+            change(changed);
+        else
+            changed(failure(tr("The store folder was changed")), QStringList(), QString());
+    }, [callback](const QVariantMap &result) { JsCallback::call(callback, result); });
 }
 
 void PassStore::save(const QString &path, const QString &content, const QString &originalPath, QJSValue callback)
 {
-    const QString error = validatePath(path);
-    if (!error.isEmpty()) {
-        JsCallback::call(callback, failure(error));
-        return;
-    }
-    const bool renamed = !originalPath.isEmpty() && originalPath != path;
-    if ((originalPath.isEmpty() || renamed) && exists(path)) {
-        JsCallback::call(callback, failure(tr("%1 already exists").arg(path)));
-        return;
-    }
-    if (isFolder(path)) {
-        JsCallback::call(callback, failure(tr("%1 is a folder").arg(path)));
-        return;
-    }
-
-    m_pgp->encrypt(entryFile(path), recipients(path), content,
-                   [this, path, originalPath, renamed, callback](const QVariantMap &result) {
-        if (!result.value(QStringLiteral("ok")).toBool()) {
-            JsCallback::call(callback, result);
+    change([this, path, content, originalPath](const Git::Changed &changed) {
+        const bool renamed = !originalPath.isEmpty() && originalPath != path;
+        QString error = validatePath(path);
+        if (error.isEmpty() && (originalPath.isEmpty() || renamed) && exists(path))
+            error = tr("%1 already exists").arg(path);
+        if (error.isEmpty() && isFolder(path))
+            error = tr("%1 is a folder").arg(path);
+        if (!error.isEmpty()) {
+            changed(failure(error), QStringList(), QString());
             return;
         }
-        markUsed(path);
-        QStringList paths;
-        paths << path + Extension;
-        QString message;
-        if (renamed) {
-            QFile::remove(entryFile(originalPath));
-            forgetUsed(originalPath);
-            paths << originalPath + Extension;
-            message = tr("Rename %1 to %2.").arg(originalPath, path);
-        } else if (originalPath.isEmpty()) {
-            message = tr("Add password for %1 using Password Store for Sailfish OS.").arg(path);
-        } else {
-            message = tr("Edit password for %1 using Password Store for Sailfish OS.").arg(path);
-        }
-        commit(paths, message, callback);
-    });
+
+        m_pgp->encrypt(entryFile(path), recipients(path), content,
+                       [this, path, originalPath, renamed, changed](const QVariantMap &result) {
+            if (!result.value(QStringLiteral("ok")).toBool()) {
+                changed(result, QStringList(), QString());
+                return;
+            }
+            markUsed(path);
+            QStringList paths;
+            paths << path + Extension;
+            QString message;
+            if (renamed) {
+                QFile::remove(entryFile(originalPath));
+                forgetUsed(originalPath);
+                paths << originalPath + Extension;
+                message = tr("Rename %1 to %2.").arg(originalPath, path);
+            } else if (originalPath.isEmpty()) {
+                message = tr("Add password for %1 using Password Store for Sailfish OS.").arg(path);
+            } else {
+                message = tr("Edit password for %1 using Password Store for Sailfish OS.").arg(path);
+            }
+            refresh();
+            changed(success(), paths, message);
+        });
+    }, callback);
 }
 
 void PassStore::createFolder(const QString &path, QJSValue callback)
@@ -565,28 +573,26 @@ void PassStore::createFolder(const QString &path, QJSValue callback)
         return;
     }
     refresh();
-    QVariantMap map;
-    map.insert(QStringLiteral("ok"), true);
-    JsCallback::call(callback, map);
+    JsCallback::call(callback, success());
 }
 
 void PassStore::move(const QString &from, const QString &to, QJSValue callback)
 {
+    change([this, from, to](const Git::Changed &changed) { doMove(from, to, changed); }, callback);
+}
+
+void PassStore::doMove(const QString &from, const QString &to, const Git::Changed &changed)
+{
+    const bool folder = isFolder(from);
     QString error = validatePath(from);
     if (error.isEmpty())
         error = validatePath(to);
+    if (error.isEmpty() && (to == from || to.startsWith(from + QLatin1Char('/'))))
+        error = tr("Can't move %1 into itself").arg(from);
+    if (error.isEmpty() && QFileInfo(folder ? absolute(to) : entryFile(to)).exists())
+        error = tr("%1 already exists").arg(to);
     if (!error.isEmpty()) {
-        JsCallback::call(callback, failure(error));
-        return;
-    }
-    const bool folder = isFolder(from);
-    const QString target = folder ? absolute(to) : entryFile(to);
-    if (to == from || to.startsWith(from + QLatin1Char('/'))) {
-        JsCallback::call(callback, failure(tr("Can't move %1 into itself").arg(from)));
-        return;
-    }
-    if (QFileInfo(target).exists()) {
-        JsCallback::call(callback, failure(tr("%1 already exists").arg(to)));
+        changed(failure(error), QStringList(), QString());
         return;
     }
 
@@ -594,7 +600,7 @@ void PassStore::move(const QString &from, const QString &to, QJSValue callback)
     std::shared_ptr<MoveJob> job = std::make_shared<MoveJob>();
     job->from = from;
     job->to = to;
-    job->callback = callback;
+    job->changed = changed;
     for (const QString &entry : entriesIn(from)) {
         const QString newPath = folder ? to + entry.mid(from.length()) : to;
         QStringList before = recipients(entry);
@@ -607,7 +613,7 @@ void PassStore::move(const QString &from, const QString &to, QJSValue callback)
         }
     }
     if (job->entries.isEmpty())
-        finishMove(from, to, QStringList(), callback);
+        finishMove(from, to, QStringList(), changed);
     else
         moveDecrypt(job);
 }
@@ -636,7 +642,7 @@ void PassStore::moveEncrypt(const std::shared_ptr<MoveJob> &job)
         for (QString &text : job->texts)
             text.fill(QLatin1Char('\0'));
         job->texts.clear();
-        finishMove(job->from, job->to, job->entries, job->callback);
+        finishMove(job->from, job->to, job->entries, job->changed);
         return;
     }
     const int i = job->encrypted;
@@ -658,11 +664,11 @@ void PassStore::moveAbort(const std::shared_ptr<MoveJob> &job, const QVariantMap
     job->texts.clear();
     for (const QString &entry : job->entries)
         QFile::remove(entryFile(entry) + QStringLiteral(".reencrypt"));
-    JsCallback::call(job->callback, result);
+    job->changed(result, QStringList(), QString());
 }
 
 void PassStore::finishMove(const QString &from, const QString &to, const QStringList &reencrypted,
-                           QJSValue callback)
+                           const Git::Changed &changed)
 {
     const bool folder = isFolder(from);
     const QString source = folder ? absolute(from) : entryFile(from);
@@ -671,7 +677,7 @@ void PassStore::finishMove(const QString &from, const QString &to, const QString
     if (!QDir().rename(source, target)) {
         for (const QString &entry : reencrypted)
             QFile::remove(entryFile(entry) + QStringLiteral(".reencrypt"));
-        JsCallback::call(callback, failure(tr("Could not move %1").arg(from)));
+        changed(failure(tr("Could not move %1").arg(from)), QStringList(), QString());
         return;
     }
     // The re-encrypted copies moved along, put them in place
@@ -684,53 +690,58 @@ void PassStore::finishMove(const QString &from, const QString &to, const QString
     for (const QString &entry : entriesIn(to))
         moveUsed(folder ? from + entry.mid(to.length()) : from, entry);
     const QString suffix = folder ? QString() : Extension;
-    commit(QStringList() << from + suffix << to + suffix, tr("Rename %1 to %2.").arg(from, to), callback);
+    refresh();
+    changed(success(), QStringList() << from + suffix << to + suffix, tr("Rename %1 to %2.").arg(from, to));
 }
 
 void PassStore::remove(const QString &path, QJSValue callback)
 {
-    const QString error = validatePath(path);
-    if (!error.isEmpty()) {
-        JsCallback::call(callback, failure(error));
-        return;
-    }
-    const bool folder = isFolder(path);
-    const QStringList entries = entriesIn(path);
-    bool removed;
-    if (folder)
-        removed = !path.isEmpty() && QDir(absolute(path)).removeRecursively();
-    else
-        removed = QFile::remove(entryFile(path));
-    if (!removed) {
-        JsCallback::call(callback, failure(tr("Could not remove %1").arg(path)));
-        return;
-    }
-    for (const QString &entry : entries)
-        forgetUsed(entry);
-    commit(QStringList() << (folder ? path : path + Extension), tr("Remove %1 from store.").arg(path), callback);
+    change([this, path](const Git::Changed &changed) {
+        const QString error = validatePath(path);
+        if (!error.isEmpty()) {
+            changed(failure(error), QStringList(), QString());
+            return;
+        }
+        const bool folder = isFolder(path);
+        const QStringList entries = entriesIn(path);
+        bool removed;
+        if (folder)
+            removed = !path.isEmpty() && QDir(absolute(path)).removeRecursively();
+        else
+            removed = QFile::remove(entryFile(path));
+        if (!removed) {
+            changed(failure(tr("Could not remove %1").arg(path)), QStringList(), QString());
+            return;
+        }
+        for (const QString &entry : entries)
+            forgetUsed(entry);
+        refresh();
+        changed(success(), QStringList() << (folder ? path : path + Extension), tr("Remove %1 from store.").arg(path));
+    }, callback);
 }
 
 void PassStore::init(const QString &dir, const QStringList &keyIds, QJSValue callback)
 {
-    if (keyIds.isEmpty()) {
-        JsCallback::call(callback, failure(tr("Select at least one key")));
-        return;
-    }
-    if (!dir.isEmpty()) {
-        const QString error = validatePath(dir);
+    change([this, dir, keyIds](const Git::Changed &changed) {
+        QString error;
+        if (keyIds.isEmpty())
+            error = tr("Select at least one key");
+        else if (!dir.isEmpty())
+            error = validatePath(dir);
+        if (error.isEmpty()) {
+            QDir().mkpath(absolute(dir));
+            QFile file(absolute(dir) + QLatin1Char('/') + GpgId);
+            if (file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+                file.write(keyIds.join(QLatin1Char('\n')).toUtf8() + '\n');
+            else
+                error = tr("Could not write %1").arg(file.fileName());
+        }
         if (!error.isEmpty()) {
-            JsCallback::call(callback, failure(error));
+            changed(failure(error), QStringList(), QString());
             return;
         }
-    }
-    QDir().mkpath(absolute(dir));
-    QFile file(absolute(dir) + QLatin1Char('/') + GpgId);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        JsCallback::call(callback, failure(tr("Could not write %1").arg(file.fileName())));
-        return;
-    }
-    file.write(keyIds.join(QLatin1Char('\n')).toUtf8() + '\n');
-    file.close();
-    commit(QStringList() << join(dir, GpgId),
-           tr("Initialize GPG IDs in %1.").arg(dir.isEmpty() ? QStringLiteral("/") : dir), callback);
+        refresh();
+        changed(success(), QStringList() << join(dir, GpgId),
+                tr("Initialize GPG IDs in %1.").arg(dir.isEmpty() ? QStringLiteral("/") : dir));
+    }, callback);
 }

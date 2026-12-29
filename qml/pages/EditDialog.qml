@@ -56,31 +56,12 @@ Dialog {
     }
 
     onAccepted: {
-        var text = entryParser.joinForEdit(passwordField.text, extraArea.text, parts.line, parts.prefix)
-        var savedPath = newPath
-        var originalPath = path
-        var entryPage = dialog.entryPage
-        var folder = dir
-        store.save(savedPath, text, originalPath, function(result) {
-            if (!result.ok) {
-                app.notify(result.error)
-                // Give the edits back instead of losing them
-                pageStack.completeAnimation()
-                pageStack.push(Qt.resolvedUrl("EditDialog.qml"), {
-                    path: originalPath,
-                    dir: folder,
-                    content: text,
-                    entryPage: entryPage,
-                    initialName: savedPath
-                })
-                return
-            }
-            app.storeResult(originalPath.length === 0 ? qsTr("Saved %1").arg(savedPath) : "")(result)
-            if (entryPage) {
-                entryPage.path = savedPath
-                entryPage.show(text)
-            }
-        })
+        app.save({
+            path: newPath,
+            content: entryParser.joinForEdit(passwordField.text, extraArea.text, parts.line, parts.prefix),
+            originalPath: path,
+            dir: dir
+        }, entryPage)
     }
 
     Component {

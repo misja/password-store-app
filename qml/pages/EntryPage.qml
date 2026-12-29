@@ -10,8 +10,11 @@ Page {
     property var entry
     property bool loading: true
     property string errorText
+    // Has to be loaded once this is the page on top, not under a dialog
+    property bool outdated
 
-    function load() {
+    function load(again) {
+        outdated = false
         loading = true
         errorText = ""
         app.decrypt(path, function(result) {
@@ -26,7 +29,7 @@ Page {
                 return
             }
             show(result.text)
-            if (appSettings.copyOnDecrypt && entry.hasPassword)
+            if (!again && appSettings.copyOnDecrypt && entry.hasPassword)
                 app.copy(entry.password, qsTr("Password"))
         }, page)
     }
@@ -37,11 +40,17 @@ Page {
         loading = true
     }
 
-    // After another version of the entry was chosen
+    // After the entry was changed
     function reload(newPath) {
         clear()
         path = newPath
-        load()
+        outdated = true
+        loadOutdated()
+    }
+
+    function loadOutdated() {
+        if (outdated && status === PageStatus.Active)
+            load(true)
     }
 
     // pop(page) would pop the pages above this one, not this one. That
@@ -54,6 +63,8 @@ Page {
     }
 
     function show(text) {
+        loading = false
+        outdated = false
         content = text
         entry = entryParser.parse(text)
         if (appSettings.otpOnCover && entry.hasTotp)
@@ -62,6 +73,7 @@ Page {
 
     allowedOrientations: Orientation.All
     Component.onCompleted: load()
+    onStatusChanged: loadOutdated()
 
     // Like Android Password Store, close the entry when the clipboard clears
     Timer {

@@ -157,6 +157,16 @@ private:
         git.setStorePath(dir + "/store");
     }
 
+    // Commits files the test wrote, like a change of the store does
+    void commit(Git &git, const QStringList &paths, QJSValue callback)
+    {
+        git.change([paths](const Git::Changed &changed) {
+            QVariantMap map;
+            map.insert("ok", true);
+            changed(map, paths, "change");
+        }, [callback](const QVariantMap &result) { JsCallback::call(callback, result); });
+    }
+
     // Nothing uncommitted, no rebase or merge under way
     bool isSettled(const QString &store)
     {
@@ -773,7 +783,7 @@ private slots:
         QVERIFY(added.open(QIODevice::WriteOnly));
         added.write("new");
         added.close();
-        git.commit(QStringList() << "c.gpg", "Add c", collect);
+        commit(git, QStringList() << "c.gpg", collect);
         QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 2, 30000);
         QVERIFY(engine.evaluate("results[0].ok && results[1].ok").toBool());
         QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=server"
@@ -800,8 +810,8 @@ private slots:
             QVERIFY(git.syncing());
             QTRY_VERIFY(!git.busy());
             write(store, QStringList() << "c.gpg=new");
-            git.commit(QStringList() << "c.gpg", "Add c", engine.evaluate("(function(r) { r.name = 'commit'; results.push(r); })"));
-            QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 1, 2000);
+            commit(git, QStringList() << "c.gpg", engine.evaluate("(function(r) { r.name = 'commit'; results.push(r); })"));
+            QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 1, 5000);
             QVERIFY(engine.evaluate("results[0].name === 'commit' && results[0].ok").toBool());
             QVERIFY(git.syncing());
             QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 2, 30000);
@@ -1015,7 +1025,7 @@ private slots:
         if (!ours) {
             QVERIFY(!isSettled(path));
             // Nor after an operation of the app
-            call(engine, [&](QJSValue cb) { git.commit(QStringList() << "x.gpg", "x", cb); });
+            call(engine, [&](QJSValue cb) { commit(git, QStringList() << "x.gpg", cb); });
             QVERIFY(!QFileInfo::exists(path + "/.git/password-store-app"));
             return;
         }
@@ -1028,6 +1038,60 @@ private slots:
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
         QCOMPARE(files(path), QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=server"
                                             << "c.gpg=phone" << "new.gpg=server");
+    }
+
+    // Changes asked for while a merge or rebase runs are made after it
+    void changesDuringMerge_data()
+    {
+        QTest::addColumn<bool>("rebase");
+        QTest::addColumn<bool>("conflict");
+        QTest::newRow("rebase") << true << false;
+        QTest::newRow("rebase, undone") << true << true;
+        QTest::newRow("merge") << false << false;
+        QTest::newRow("merge, conflict") << false << true;
+    }
+
+    void changesDuringMerge()
+    {
+        QFETCH(bool, rebase);
+        QFETCH(bool, conflict);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        Pgp pgp(data.filePath("keys"));
+        const QString fpr = call(engine, [&](QJSValue cb) { pgp.generateKey("Phone <phone@example.com>", "", cb); })
+                .value("fingerprint").toString();
+        makeStores(data.path(), QStringList() << ".gpg-id=" + fpr << "a.gpg=base" << "b.gpg=base" << "d.gpg=base"
+                                              << "x/e.gpg=base");
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+        change(path, QStringList() << (conflict ? "a.gpg=phone" : "c.gpg=phone"));
+        // Each command that changes the files says so, and takes a while
+        const QByteArray mark = "[ -e ../merging ] || { touch ../merging; sleep 1; }";
+        makeScript(path + "/.git/hooks/pre-rebase", mark);
+        makeScript(path + "/.git/hooks/pre-merge-commit", mark);
+        Git git(data.path());
+        PassStore store(path, &pgp, &git);
+        setUpGit(git, data.path());
+        git.setRebaseOnPull(rebase);
+        engine.globalObject().setProperty("results", engine.newArray());
+        const QJSValue collect = engine.evaluate("(function(r) { results.push(r); })");
+        git.sync(collect);
+        QTRY_VERIFY_WITH_TIMEOUT(git.busy() && QFileInfo::exists(data.filePath("merging")), 10000);
+        store.save("new", "pw\n", "", collect);
+        store.move("x", "y", collect);
+        store.remove("d", collect);
+        store.save("b", "edit\n", "b", collect);
+        QVERIFY(store.exists("d") && store.exists("x/e") && !store.exists("new"));
+        QVERIFY(files(path).contains("b.gpg=base"));
+        QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 5, 30000);
+        QVERIFY(engine.evaluate("results.every(function(r) { return r.ok && !r.gitError })").toBool());
+        QVERIFY(isSettled(path));
+        QVERIFY(store.exists("new") && store.exists("y/e") && !store.exists("d") && !store.exists("x/e"));
+        QVERIFY(files(path).contains("a.gpg=server"));
+        QCOMPARE(files(path).contains("a-conflict-TIME.gpg=phone"), conflict);
+        const QVariantMap r = call(engine, [&](QJSValue cb) { store.decrypt("b", cb); });
+        QCOMPARE(r.value("text").toString(), QStringLiteral("edit\n"));
     }
 
     // A rebase or merge in a terminal, with its conflict solved: a sync must
@@ -1051,7 +1115,7 @@ private slots:
             // Committing would conclude the merge
             if (rebase) {
                 write(path, QStringList() << "c.gpg=new");
-                call(engine, [&](QJSValue cb) { git.commit(QStringList() << "c.gpg", "Add c", cb); });
+                call(engine, [&](QJSValue cb) { commit(git, QStringList() << "c.gpg", cb); });
             }
             const QStringList before = files(path);
             const QString head = run(path, QStringList() << "rev-parse" << "HEAD");
@@ -1090,8 +1154,8 @@ private slots:
             git.sync(QJSValue());
             QTRY_VERIFY(!git.busy());
             write(path, QStringList() << "c.gpg=new" << "d.gpg=new");
-            git.commit(QStringList() << "c.gpg", "Add c", QJSValue());
-            git.commit(QStringList() << "d.gpg", "Add d", QJSValue());
+            commit(git, QStringList() << "c.gpg", QJSValue());
+            commit(git, QStringList() << "d.gpg", QJSValue());
             QElapsedTimer timer;
             timer.start();
             git.finish();

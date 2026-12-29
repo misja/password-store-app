@@ -17,24 +17,7 @@ Dialog {
 
     canAccept: pathError.length === 0 && newPath !== path
 
-    onAccepted: {
-        var from = path
-        var target = newPath
-        var entryPage = dialog.entryPage
-        var move = function() {
-            store.move(from, target, function(result) {
-                // Re-encrypting for the new folder's keys needs them decrypted
-                if (result.needPassphrase) {
-                    app.askPassphrase(result, move)
-                    return
-                }
-                app.storeResult("")(result)
-                if (result.ok && app.isAlive(entryPage))
-                    entryPage.path = target
-            })
-        }
-        move()
-    }
+    onAccepted: app.move(path, newPath, entryPage)
 
     Column {
         width: parent.width

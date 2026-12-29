@@ -582,44 +582,38 @@ void Git::init(QJSValue callback)
     }, jsCallback(callback));
 }
 
-void Git::commit(const QStringList &paths, const QString &message, const Callback &callback)
+void Git::change(const Change &change, const Callback &callback)
 {
-    enqueueChange([this, paths, message](const Callback &done) { doCommit(paths, message, done); }, callback);
+    enqueueChange([this, change](const Callback &done) { doChange(change, done); }, callback);
 }
 
-void Git::commit(const QStringList &paths, const QString &message, QJSValue callback)
+void Git::commitAndChange(const QStringList &paths, const Change &change, const Callback &callback)
 {
-    commit(paths, message, jsCallback(callback));
-}
-
-void Git::commitChange(const QStringList &paths, const Change &change, const QString &message,
-                       const Callback &callback)
-{
-    enqueueChange([this, paths, change, message](const Callback &done) {
-        doCommit(paths, tr("Save uncommitted changes"),
-                 [this, paths, change, message, done](const QVariantMap &saved) {
-            if (!saved.value(QStringLiteral("ok")).toBool()) {
+    enqueueChange([this, paths, change](const Callback &done) {
+        doCommit(paths, tr("Save uncommitted changes"), [this, change, done](const QVariantMap &saved) {
+            if (saved.value(QStringLiteral("ok")).toBool())
+                doChange(change, done);
+            else
                 done(saved);
-                return;
-            }
-            const QString error = change();
-            if (!error.isEmpty()) {
-                QVariantMap map;
-                map.insert(QStringLiteral("ok"), false);
-                map.insert(QStringLiteral("error"), error);
-                done(map);
-                return;
-            }
-            doCommit(paths, message, [done](const QVariantMap &committed) {
-                // The change itself is done, only report the commit failing
-                QVariantMap map;
-                map.insert(QStringLiteral("ok"), true);
-                if (!committed.value(QStringLiteral("ok")).toBool())
-                    map.insert(QStringLiteral("gitError"), committed.value(QStringLiteral("error")));
-                done(map);
-            });
         });
     }, callback);
+}
+
+void Git::doChange(const Change &change, const Callback &callback)
+{
+    change([this, callback](const QVariantMap &result, const QStringList &paths, const QString &message) {
+        if (!result.value(QStringLiteral("ok")).toBool()) {
+            callback(result);
+            return;
+        }
+        doCommit(paths, message, [callback, result](const QVariantMap &committed) {
+            // The change itself is done, only report the commit failing
+            QVariantMap map = result;
+            if (!committed.value(QStringLiteral("ok")).toBool())
+                map.insert(QStringLiteral("gitError"), committed.value(QStringLiteral("error")));
+            callback(map);
+        });
+    });
 }
 
 void Git::doCommit(const QStringList &paths, const QString &message, const Callback &callback)
@@ -846,7 +840,7 @@ QStringList Git::mergeArgs(const QString &command)
 
 void Git::mergeFetched(const QStringList &deleted, const Callback &callback)
 {
-    // git refuses to overwrite an entry saved in the meantime
+    // git refuses to overwrite an entry that something else changed meanwhile
     runGit(mergeArgs(QStringLiteral("merge")) << QStringLiteral("--no-edit") << QStringLiteral("-X")
                                               << QStringLiteral("theirs") << QStringLiteral("FETCH_HEAD"),
            [this, deleted, callback](int exitCode, const QString &output) {

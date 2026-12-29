@@ -169,8 +169,56 @@ ApplicationWindow {
         }
     }
 
-    // Not in the page that asks, it closes meanwhile. entryPage, if there is
-    // one, must not show or edit the old content.
+    // These aren't in the pages that ask, which close while a change waits for
+    // git. entryPage, if there is one, must not show or edit the old content.
+
+    // edit has path, content, originalPath, and dir for a new entry
+    function save(edit, entryPage) {
+        if (isAlive(entryPage))
+            entryPage.clear()
+        store.save(edit.path, edit.content, edit.originalPath, function(result) {
+            if (!result.ok) {
+                notify(result.error)
+                // Give the edits back instead of losing them
+                pageStack.completeAnimation()
+                pageStack.push(Qt.resolvedUrl("pages/EditDialog.qml"), {
+                    path: edit.originalPath,
+                    dir: edit.dir,
+                    content: edit.content,
+                    entryPage: entryPage,
+                    initialName: edit.path
+                })
+                // Now it waits until the user is back there
+                if (isAlive(entryPage))
+                    entryPage.reload(edit.originalPath)
+                return
+            }
+            storeResult(edit.originalPath.length === 0 ? qsTr("Saved %1").arg(edit.path) : "")(result)
+            if (isAlive(entryPage)) {
+                entryPage.path = edit.path
+                entryPage.show(edit.content)
+            }
+        })
+    }
+
+    function move(from, to, entryPage) {
+        if (isAlive(entryPage))
+            entryPage.clear()
+        store.move(from, to, function(result) {
+            // Re-encrypting for the new folder's keys needs them decrypted
+            if (result.needPassphrase) {
+                askPassphrase(result, function() { move(from, to, entryPage) }, function() {
+                    if (isAlive(entryPage))
+                        entryPage.reload(from)
+                })
+                return
+            }
+            storeResult("")(result)
+            if (isAlive(entryPage))
+                entryPage.reload(result.ok ? to : from)
+        })
+    }
+
     function chooseVersion(path, versions, entryPage) {
         if (isAlive(entryPage))
             entryPage.clear()
