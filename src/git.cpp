@@ -4,6 +4,8 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QMap>
@@ -71,6 +73,9 @@ bool parseConflicts(const QString &output, Conflicts *conflicts)
     return !stages.isEmpty();
 }
 
+// Exists while an operation changes the store
+const QString Marker = QStringLiteral("/.git/password-store-app");
+
 bool isRepository(const QString &path)
 {
     return !path.isEmpty() && QFileInfo(path + QStringLiteral("/.git")).exists();
@@ -118,6 +123,8 @@ Git::Git(const QString &dataDir, QObject *parent)
     , m_dataDir(dataDir)
     , m_authMode(QStringLiteral("ssh-key"))
     , m_rebaseOnPull(true)
+    , m_finishing(false)
+    , m_networkProcess(nullptr)
 {
     connect(&m_local, &OperationQueue::runningChanged, this, &Git::busyChanged);
     connect(&m_network, &OperationQueue::runningChanged, this, &Git::syncingChanged);
@@ -171,7 +178,7 @@ void Git::setStorePath(const QString &path)
     emit isRepoChanged();
     enqueue([this, path](const Callback &done) {
         m_workPath = path;
-        done(result(0, QString()));
+        repair(done);
     }, Callback());
     refreshRemoteUrl();
 }
@@ -329,7 +336,7 @@ QStringList Git::configArgs() const
     return args;
 }
 
-void Git::run(const QString &program, const QStringList &args, const QString &workDir,
+QProcess *Git::run(const QString &program, const QStringList &args, const QString &workDir,
               const ProcessCallback &callback, const QString &remoteHost)
 {
     QProcess *process = new QProcess(this);
@@ -354,16 +361,32 @@ void Git::run(const QString &program, const QStringList &args, const QString &wo
             done(-1, tr("Could not run %1: %2").arg(program, process->errorString()));
     });
     process->start(program, args);
+    return process;
 }
 
-void Git::runGit(const QStringList &args, const ProcessCallback &callback, const QString &workDir,
-                 const QString &remoteHost)
+void Git::runGit(const QStringList &args, const ProcessCallback &callback, const QString &workDir)
 {
     if (m_program.isEmpty()) {
         callback(-1, tr("git is not installed"));
         return;
     }
-    run(m_program, configArgs() + args, workDir.isEmpty() ? m_workPath : workDir, callback, remoteHost);
+    run(m_program, configArgs() + args, workDir.isEmpty() ? m_workPath : workDir, callback);
+}
+
+void Git::runNetwork(const QStringList &args, const ProcessCallback &callback, const QString &workDir,
+                     const QString &host)
+{
+    if (m_program.isEmpty()) {
+        callback(-1, tr("git is not installed"));
+        return;
+    }
+    if (m_finishing)
+        return;
+    m_networkProcess = run(m_program, configArgs() + args, workDir, [this, callback](int exitCode, const QString &output) {
+        m_networkProcess = nullptr;
+        if (!m_finishing)
+            callback(exitCode, output);
+    }, host);
 }
 
 QVariantMap Git::result(int exitCode, const QString &output)
@@ -396,18 +419,107 @@ void Git::enqueue(const Operation &operation, const Callback &callback)
     add(&m_local, operation, callback);
 }
 
+void Git::enqueueChange(const Operation &operation, const Callback &callback)
+{
+    enqueue([this, operation](const Callback &done) {
+        // What is under way already is someone else's, like pass in a terminal
+        if (!isUnderWay()) {
+            QFile marker(m_workPath + Marker);
+            if (QFileInfo(m_workPath + QStringLiteral("/.git")).isDir())
+                marker.open(QIODevice::WriteOnly);
+        }
+        operation([this, done](const QVariantMap &result) {
+            if (!isUnderWay())
+                QFile::remove(m_workPath + Marker);
+            done(result);
+        });
+    }, callback);
+}
+
+bool Git::isUnderWay() const
+{
+    for (const char *name : { "rebase-merge", "rebase-apply", "MERGE_HEAD", "index.lock" }) {
+        if (QFileInfo(m_workPath + QStringLiteral("/.git/") + QLatin1String(name)).exists())
+            return true;
+    }
+    return false;
+}
+
+void Git::repair(const Callback &callback)
+{
+    const Callback done = [this, callback](const QVariantMap &result) {
+        // Not repaired, try again the next time
+        if (!isUnderWay())
+            QFile::remove(m_workPath + Marker);
+        emit storeChanged();
+        callback(result);
+    };
+    if (!QFileInfo(m_workPath + Marker).exists()) {
+        callback(result(0, QString()));
+        return;
+    }
+    QDir gitDir(m_workPath + QStringLiteral("/.git"));
+    for (const QString &lock : gitDir.entryList(QStringList() << QStringLiteral("*.lock"), QDir::Files))
+        gitDir.remove(lock);
+    QDirIterator refLocks(gitDir.filePath(QStringLiteral("refs")), QStringList() << QStringLiteral("*.lock"),
+                          QDir::Files, QDirIterator::Subdirectories);
+    while (refLocks.hasNext())
+        QFile::remove(refLocks.next());
+    // Encrypted, but not moved into place
+    QDirIterator it(m_workPath, QStringList() << QStringLiteral("*.gpg.tmp") << QStringLiteral("*.gpg.reencrypt")
+                                              << QStringLiteral("*.gpg.reencrypt.tmp"),
+                    QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        QFile::remove(it.next());
+
+    if (!isUnderWay()) {
+        done(result(0, QString()));
+        return;
+    }
+    const QString command = QFileInfo(gitDir.filePath(QStringLiteral("MERGE_HEAD"))).exists()
+            ? QStringLiteral("merge") : QStringLiteral("rebase");
+    // Everything was committed before it began. git doesn't overwrite files it
+    // hadn't added yet when it was killed.
+    runGit(QStringList() << QStringLiteral("add") << QStringLiteral("-A"),
+           [this, command, done](int, const QString &) {
+        runGit(QStringList() << command << QStringLiteral("--abort"),
+               [done](int exitCode, const QString &output) { done(result(exitCode, output)); });
+    });
+}
+
 void Git::enqueueNetwork(const Operation &operation, const Callback &callback)
 {
-    add(&m_network, operation, callback);
+    if (!m_finishing)
+        add(&m_network, operation, callback);
+}
+
+void Git::finish()
+{
+    m_finishing = true;
+    // Asked to stop, a clone removes what it has so far
+    if (m_networkProcess) {
+        m_networkProcess->terminate();
+        m_networkProcess->waitForFinished(5000);
+    }
+    if (!m_local.isRunning())
+        return;
+    QEventLoop loop;
+    connect(&m_local, &OperationQueue::runningChanged, &loop, &QEventLoop::quit);
+    // Don't stay forever if git does
+    QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+    loop.exec();
 }
 
 void Git::enqueueFor(const QString &workPath, const Operation &operation, const Callback &callback)
 {
-    enqueue([this, workPath, operation](const Callback &done) {
-        if (m_workPath == workPath)
-            operation(done);
-        else
+    enqueueChange([this, workPath, operation](const Callback &done) {
+        if (m_workPath != workPath || m_finishing)
             done(result(1, tr("The store folder was changed")));
+        else if (isUnderWay())
+            // Committing or aborting could lose changes
+            done(result(1, tr("Another git command, a merge or a rebase isn't finished in the store")));
+        else
+            operation(done);
     }, callback);
 }
 
@@ -445,7 +557,7 @@ void Git::clone(const QString &url, QJSValue callback)
         }
         const QString parent = QFileInfo(storePath).absolutePath();
         QDir().mkpath(parent);
-        runGit(QStringList() << QStringLiteral("clone") << QStringLiteral("--") << url << storePath,
+        runNetwork(QStringList() << QStringLiteral("clone") << QStringLiteral("--") << url << storePath,
                [this, done](int exitCode, const QString &output) {
             emit isRepoChanged();
             emit storeChanged();
@@ -457,7 +569,7 @@ void Git::clone(const QString &url, QJSValue callback)
 
 void Git::init(QJSValue callback)
 {
-    enqueue([this](const Callback &done) {
+    enqueueChange([this](const Callback &done) {
         QDir().mkpath(m_workPath);
         runGit(QStringList() << QStringLiteral("init"), [this, done](int exitCode, const QString &output) {
             emit isRepoChanged();
@@ -472,7 +584,7 @@ void Git::init(QJSValue callback)
 
 void Git::commit(const QStringList &paths, const QString &message, const Callback &callback)
 {
-    enqueue([this, paths, message](const Callback &done) { doCommit(paths, message, done); }, callback);
+    enqueueChange([this, paths, message](const Callback &done) { doCommit(paths, message, done); }, callback);
 }
 
 void Git::commit(const QStringList &paths, const QString &message, QJSValue callback)
@@ -483,7 +595,7 @@ void Git::commit(const QStringList &paths, const QString &message, QJSValue call
 void Git::commitChange(const QStringList &paths, const Change &change, const QString &message,
                        const Callback &callback)
 {
-    enqueue([this, paths, change, message](const Callback &done) {
+    enqueueChange([this, paths, change, message](const Callback &done) {
         doCommit(paths, tr("Save uncommitted changes"),
                  [this, paths, change, message, done](const QVariantMap &saved) {
             if (!saved.value(QStringLiteral("ok")).toBool()) {
@@ -582,7 +694,7 @@ void Git::fetch(const QString &workPath,
     withUpstream(workPath, [this, workPath, callback](const QString &remote, const QString &branch) {
         const bool hasUpstream = !branch.isEmpty();
         // By its name, so a branch that is gone from the server is an error
-        runGit(QStringList() << QStringLiteral("fetch") << (hasUpstream ? remote : QStringLiteral("origin"))
+        runNetwork(QStringList() << QStringLiteral("fetch") << (hasUpstream ? remote : QStringLiteral("origin"))
                              << (hasUpstream ? branch : QStringLiteral("HEAD")),
                [callback, hasUpstream](int exitCode, const QString &output) {
             QVariantMap map = result(exitCode, output);
@@ -767,7 +879,7 @@ void Git::mergeFetched(const QStringList &deleted, const Callback &callback)
 void Git::doPush(const QString &workPath, const Callback &callback)
 {
     const auto push = [this, workPath, callback](const QStringList &args) {
-        runGit(QStringList() << QStringLiteral("push") << args, [callback](int exitCode, const QString &output) {
+        runNetwork(QStringList() << QStringLiteral("push") << args, [callback](int exitCode, const QString &output) {
             QVariantMap map = result(exitCode, output);
             // The server got other commits since the fetch, or during the push
             if (exitCode != 0 && (output.contains(QLatin1String("[rejected]"))
@@ -783,7 +895,7 @@ void Git::doPush(const QString &workPath, const Callback &callback)
         }
         // The server's main branch can have another name than the one here
         const auto pushToMain = [this, workPath, callback, push]() {
-            runGit(QStringList() << QStringLiteral("ls-remote") << QStringLiteral("--symref")
+            runNetwork(QStringList() << QStringLiteral("ls-remote") << QStringLiteral("--symref")
                                      << QStringLiteral("origin") << QStringLiteral("HEAD"),
                        [callback, push](int exitCode, const QString &output) {
                 if (exitCode != 0) {

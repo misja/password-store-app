@@ -61,5 +61,8 @@ int main(int argc, char *argv[])
     const int result = app->exec();
     // Don't leave a copied password behind
     clipboard.clear();
+    // Closing the pages can still change something
+    view.reset();
+    git.finish();
     return result;
 }

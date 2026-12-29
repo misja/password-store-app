@@ -968,6 +968,141 @@ private slots:
         QVERIFY(isSettled(store));
     }
 
+    // The app was killed at some point of a sync: the store is as before it
+    void repair_data()
+    {
+        QTest::addColumn<bool>("rebase");
+        QTest::addColumn<QStringList>("left");
+        QTest::addColumn<bool>("ours");
+        const QStringList none;
+        for (bool rebase : { true, false }) {
+            const QByteArray name = rebase ? "rebase" : "merge";
+            QTest::newRow(name) << rebase << none << true;
+            QTest::newRow(name + ", lock") << rebase << (QStringList() << ".git/index.lock=") << true;
+            QTest::newRow(name + ", files not added yet") << rebase << (QStringList() << "unadd" << ".git/index.lock=") << true;
+            QTest::newRow(name + ", not ours") << rebase << none << false;
+        }
+    }
+
+    void repair()
+    {
+        QFETCH(bool, rebase);
+        QFETCH(QStringList, left);
+        QFETCH(bool, ours);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        changeOnLaptop(data.path(), QStringList() << "a.gpg=server" << "new.gpg=server");
+        change(path, QStringList() << "a.gpg=phone");
+        change(path, QStringList() << "c.gpg=phone");
+        const QStringList before = files(path);
+        const QString head = run(path, QStringList() << "rev-parse" << "HEAD");
+        run(path, QStringList() << "-c" << "user.name=T" << "-c" << "user.email=t@example.com" << "pull" << "-q"
+                                << (rebase ? "--rebase" : "--no-rebase"));
+        QVERIFY(!isSettled(path));
+        if (left.removeOne("unadd"))
+            run(path, QStringList() << "rm" << "-q" << "--cached" << "new.gpg");
+        write(path, left);
+        if (ours)
+            write(path, QStringList() << ".git/password-store-app=" << "a.gpg.tmp=x" << "a.gpg.reencrypt=x");
+
+        Pgp pgp(data.filePath("keys"));
+        Git git(data.path());
+        PassStore store(path, &pgp, &git);
+        QTRY_VERIFY(!git.busy());
+        if (!ours) {
+            QVERIFY(!isSettled(path));
+            // Nor after an operation of the app
+            call(engine, [&](QJSValue cb) { git.commit(QStringList() << "x.gpg", "x", cb); });
+            QVERIFY(!QFileInfo::exists(path + "/.git/password-store-app"));
+            return;
+        }
+        QVERIFY(isSettled(path));
+        QCOMPARE(files(path), before);
+        QCOMPARE(run(path, QStringList() << "rev-parse" << "HEAD"), head);
+        QVERIFY(!run(path, QStringList() << "symbolic-ref" << "HEAD").isEmpty());
+        QVERIFY(!QFileInfo::exists(path + "/.git/password-store-app"));
+        const QVariantMap r = call(engine, [&](QJSValue cb) { setUpGit(git, data.path()); git.sync(cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        QCOMPARE(files(path), QStringList() << ".gpg-id=K" << "a-conflict-TIME.gpg=phone" << "a.gpg=server"
+                                            << "c.gpg=phone" << "new.gpg=server");
+    }
+
+    // A rebase or merge in a terminal, with its conflict solved: a sync must
+    // not commit, finish or abort it
+    void syncDuringOther()
+    {
+        for (bool rebase : { true, false }) {
+            QTemporaryDir data;
+            QJSEngine engine;
+            JsCallback::setEngine(&engine);
+            const QString path = data.filePath("store");
+            makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+            changeOnLaptop(data.path(), QStringList() << "a.gpg=server");
+            change(path, QStringList() << "a.gpg=phone");
+            run(path, QStringList() << "-c" << "user.name=T" << "-c" << "user.email=t@example.com" << "pull" << "-q"
+                                    << (rebase ? "--rebase" : "--no-rebase"));
+            write(path, QStringList() << "a.gpg=solved");
+            run(path, QStringList() << "add" << "a.gpg");
+            Git git(data.path());
+            setUpGit(git, data.path());
+            // Committing would conclude the merge
+            if (rebase) {
+                write(path, QStringList() << "c.gpg=new");
+                call(engine, [&](QJSValue cb) { git.commit(QStringList() << "c.gpg", "Add c", cb); });
+            }
+            const QStringList before = files(path);
+            const QString head = run(path, QStringList() << "rev-parse" << "HEAD");
+            const QString server = run(data.filePath("remote.git"), QStringList() << "rev-parse" << "HEAD");
+            const QString state = path + (rebase ? "/.git/rebase-merge" : "/.git/MERGE_HEAD");
+            for (const QString &operation : { QStringLiteral("sync"), QStringLiteral("pull"), QStringLiteral("push") }) {
+                const QVariantMap r = call(engine, [&](QJSValue cb) {
+                    if (operation == "sync")
+                        git.sync(cb);
+                    else if (operation == "pull")
+                        git.pull(cb);
+                    else
+                        git.push(cb);
+                });
+                QVERIFY2(!r.value("ok").toBool(), qPrintable(operation));
+                QCOMPARE(files(path), before);
+                QCOMPARE(run(path, QStringList() << "rev-parse" << "HEAD"), head);
+                QCOMPARE(run(data.filePath("remote.git"), QStringList() << "rev-parse" << "HEAD"), server);
+                QVERIFY(QFileInfo::exists(state));
+            }
+        }
+    }
+
+    // The app is closed with changes waiting, and with a server that is silent
+    void finish()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        makeServerSlow(data.path(), 20);
+        {
+            Git git(data.path());
+            setUpGit(git, data.path());
+            git.sync(QJSValue());
+            QTRY_VERIFY(!git.busy());
+            write(path, QStringList() << "c.gpg=new" << "d.gpg=new");
+            git.commit(QStringList() << "c.gpg", "Add c", QJSValue());
+            git.commit(QStringList() << "d.gpg", "Add d", QJSValue());
+            QElapsedTimer timer;
+            timer.start();
+            git.finish();
+            QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+            QVERIFY(!git.busy());
+        }
+        QVERIFY(isSettled(path));
+        QCOMPARE(run(path, QStringList() << "rev-list" << "--count" << "HEAD"), QStringLiteral("3"));
+        QVERIFY(!QFileInfo::exists(path + "/.git/password-store-app"));
+    }
+
     void versions()
     {
         QTemporaryDir data;

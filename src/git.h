@@ -10,6 +10,7 @@
 
 #include <functional>
 
+class QProcess;
 class QProcessEnvironment;
 
 // Runs items one at a time, in the order they were added
@@ -71,6 +72,10 @@ public:
     // Handles being run as GIT_SSH, GIT_ASKPASS or SSH_ASKPASS. Returns the
     // exit code, or -1 when this is the app itself.
     static int runHelper(int argc, char *argv[]);
+
+    // Before the app exits: finishes what changes the store, and ends what
+    // uses the network
+    void finish();
 
     bool available() const { return !m_program.isEmpty(); }
     bool busy() const { return m_local.isRunning(); }
@@ -140,20 +145,29 @@ private:
     typedef std::function<void(int exitCode, const QString &output)> ProcessCallback;
     typedef std::function<void(const Callback &done)> Operation;
 
-    // Network operations get the credentials, for the host of remoteHost
-    void runGit(const QStringList &args, const ProcessCallback &callback, const QString &workDir = QString(),
-                const QString &remoteHost = QString());
-    void run(const QString &program, const QStringList &args, const QString &workDir,
+    void runGit(const QStringList &args, const ProcessCallback &callback, const QString &workDir = QString());
+    // With the credentials for host. Does nothing more once the app exits.
+    void runNetwork(const QStringList &args, const ProcessCallback &callback, const QString &workDir,
+                    const QString &host);
+    QProcess *run(const QString &program, const QStringList &args, const QString &workDir,
              const ProcessCallback &callback, const QString &remoteHost = QString());
     QProcessEnvironment environment(const QString &remoteHost) const;
     QStringList configArgs() const;
     // Runs operation after the ones before it, callback gets its result
     void enqueue(const Operation &operation, const Callback &callback);
+    // The same for operations that change files or commit. A file in .git
+    // marks that one runs, for repair() if the app is killed.
+    void enqueueChange(const Operation &operation, const Callback &callback);
+    // Whether a rebase, merge or other git command is under way
+    bool isUnderWay() const;
+    // Undoes what was under way when the app was killed
+    void repair(const Callback &callback);
     // Like enqueue(), for operations that use the network. These leave the files
     // alone, but for the parts they pass to enqueueFor().
     void enqueueNetwork(const Operation &operation, const Callback &callback);
     static void add(OperationQueue *queue, const Operation &operation, const Callback &callback);
-    // Fails if the operations have moved on to another store than workPath
+    // Like enqueueChange, but fails if the operations have moved on to
+    // another store than workPath
     void enqueueFor(const QString &workPath, const Operation &operation, const Callback &callback);
     void refreshRemoteUrl();
     // The remote and its branch that the current branch follows, or empty
@@ -189,6 +203,8 @@ private:
     bool m_rebaseOnPull;
     QString m_password;
     QString m_remoteUrl;
+    bool m_finishing;
+    QProcess *m_networkProcess;
     OperationQueue m_local;
     OperationQueue m_network;
 };
