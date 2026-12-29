@@ -58,6 +58,16 @@ Page {
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: text.length > 0
+                text: app.syncError
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.errorColor
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
                 visible: !git.available
                 text: qsTr("git is not installed. Install it with: devel-su pkcon install git openssh-clients")
                 wrapMode: Text.Wrap

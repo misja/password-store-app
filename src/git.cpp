@@ -34,12 +34,14 @@ const char *PasswordVariable = "PASSWORD_STORE_GIT_PASSWORD";
 const char *HostVariable = "PASSWORD_STORE_GIT_HOST";
 
 // The last few lines of output say what went wrong. Hints are about commands
-// the user doesn't see, and where a clone goes is no error.
+// the user doesn't see, and what git or ssh goes to is no error.
 QString errorText(const QString &output)
 {
     QStringList lines;
     for (const QString &line : output.split(QLatin1Char('\n'), QString::SkipEmptyParts)) {
-        if (!line.startsWith(QLatin1String("hint:")) && !line.startsWith(QLatin1String("Cloning into ")))
+        if (!line.startsWith(QLatin1String("hint:")) && !line.startsWith(QLatin1String("Cloning into "))
+                && !line.startsWith(QLatin1String("To "))
+                && !line.startsWith(QLatin1String("Warning: Permanently added")))
             lines << line;
     }
     while (lines.size() > 4)

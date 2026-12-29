@@ -149,6 +149,13 @@ Page {
             }
 
             WarningItem {
+                visible: page.isRoot && store.initialized && pgp.secretKeyCount === 0
+                text: qsTr("No private key")
+                description: qsTr("Tap to import the key for these passwords")
+                onClicked: pageStack.push(Qt.resolvedUrl("KeysPage.qml"))
+            }
+
+            WarningItem {
                 visible: page.isRoot && git.isRepo && !git.authorKnown
                 text: qsTr("Git author missing")
                 description: qsTr("Tap to enter your name and email")
@@ -156,8 +163,9 @@ Page {
             }
 
             WarningItem {
-                visible: page.isRoot && git.unsynced && !git.syncing
-                text: qsTr("Changes not synced")
+                visible: page.isRoot && !git.syncing
+                         && (git.unsynced || (git.remoteUrl.length > 0 && app.syncError.length > 0))
+                text: git.unsynced ? qsTr("Changes not synced") : qsTr("Sync failed")
                 description: git.needsPassword ? qsTr("Tap to enter the git password") : app.syncError.split("\n")[0]
                 onClicked: app.sync()
             }
@@ -304,9 +312,7 @@ Page {
             hintText: !store.initialized && page.isRoot
                       ? app.cloning ? "" : git.isRepo ? qsTr("Pull down to set the keys for this store")
                                                       : qsTr("Pull down to clone one from a git server or create a new one")
-                      : pgp.secretKeyCount === 0 && page.isRoot
-                        ? qsTr("Add your OpenPGP key in Settings to decrypt passwords")
-                        : page.query.length > 0 ? "" : qsTr("Pull down to add a password")
+                      : page.query.length > 0 ? "" : qsTr("Pull down to add a password")
         }
 
         VerticalScrollDecorator { }

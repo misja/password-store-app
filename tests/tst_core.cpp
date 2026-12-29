@@ -1925,6 +1925,36 @@ private slots:
         QTRY_VERIFY(error().contains("is not empty"));
     }
 
+    // Its first line is all the first page shows
+    void pushError()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K");
+        makeScript(data.filePath("remote.git/hooks/pre-receive"), "exit 1");
+        Git git(data.path());
+        git.setStorePath(path);
+        setUpGit(git, data.path());
+        change(path, QStringList() << "a.gpg=new");
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.push(cb); });
+        QVERIFY(!r.value("ok").toBool());
+        QVERIFY2(r.value("error").toString().section('\n', 0, 0).contains("pre-receive hook declined"),
+                 qPrintable(r.value("error").toString()));
+    }
+
+    // Not the same as no keys
+    void unreadableKeys()
+    {
+        QTemporaryDir data;
+        write(data.path(), QStringList() << "pubring.gpg=garbage");
+        Pgp pgp(data.path());
+        QSignalSpy spy(&pgp, SIGNAL(keysChanged()));
+        QTRY_COMPARE(spy.count(), 1);
+        QCOMPARE(pgp.secretKeyCount(), -1);
+    }
+
     void askPassHost()
     {
         qputenv("PASSWORD_STORE_ASKPASS", "1");

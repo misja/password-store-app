@@ -189,24 +189,38 @@ ApplicationWindow {
                     return
                 }
                 cloneUrl = ""
-                notify(pgp.secretKeyCount > 0 || !store.initialized
-                       ? qsTr("Cloned") : qsTr("Cloned, now import your private key in Settings"))
+                notify(qsTr("Cloned"))
             })
         }, passwordDialog)
     }
 
-    // Why the last sync failed, empty if it didn't
+    // Why the last sync, pull or push failed, empty if it didn't
     property string syncError
+
+    // Counts the stores and servers, a result of an earlier one says nothing
+    // about this one
+    property int syncTarget
+
+    function setSyncTarget() {
+        syncTarget += 1
+        syncError = ""
+    }
+
+    function syncResult(doneText) {
+        var target = syncTarget
+        return function(result) {
+            if (target === syncTarget)
+                syncError = result.ok ? "" : gitError(result.error)
+            gitResult(doneText)(result)
+        }
+    }
 
     function sync() {
         // The cover's button can't be disabled
         if (git.syncing)
             return
         withGitPassword(function() {
-            git.sync(function(result) {
-                syncError = result.ok ? "" : gitError(result.error)
-                gitResult(qsTr("Synced"))(result)
-            })
+            git.sync(syncResult(qsTr("Synced")))
         })
     }
 
@@ -215,12 +229,13 @@ ApplicationWindow {
     function autoSync() {
         if (git.remoteUrl.length === 0 || git.needsPassword)
             return
+        var target = syncTarget
         git.syncLater(function(result) {
             var before = syncError
-            syncError = result.ok ? "" : gitError(result.error)
-            var refused = loginRefused(result.error || "")
-            if (refused && git.authMode === "password")
-                git.forgetPassword()
+            var refused = !result.ok && loginRefused(result.error)
+            var error = gitFailure(result)
+            if (target === syncTarget)
+                syncError = error
             if (conflictText(result).length > 0)
                 notify(conflictText(result))
             else if (syncError !== before
@@ -230,11 +245,11 @@ ApplicationWindow {
     }
 
     function pull() {
-        withGitPassword(function() { git.pull(gitResult(qsTr("Pulled"))) })
+        withGitPassword(function() { git.pull(syncResult(qsTr("Pulled"))) })
     }
 
     function push() {
-        withGitPassword(function() { git.push(gitResult(qsTr("Pushed"))) })
+        withGitPassword(function() { git.push(syncResult(qsTr("Pushed"))) })
     }
 
     // Reports a finished store change and syncs it. The change is done even
@@ -336,6 +351,12 @@ ApplicationWindow {
             if (!pgp.hasPassphrase)
                 app.coverOtp = null
         }
+    }
+
+    Connections {
+        target: git
+        onStorePathChanged: app.setSyncTarget()
+        onRemoteUrlChanged: app.setSyncTarget()
     }
 
     Binding { target: store; property: "rootPath"; value: appSettings.storePath }

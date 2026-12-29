@@ -26,6 +26,7 @@ class Pgp : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool hasPassphrase READ hasPassphrase NOTIFY hasPassphraseChanged)
     Q_PROPERTY(int passphraseTimeout READ passphraseTimeout WRITE setPassphraseTimeout NOTIFY passphraseTimeoutChanged)
+    // -1 until the keys were read
     Q_PROPERTY(int secretKeyCount READ secretKeyCount NOTIFY keysChanged)
 
 public:
