@@ -12,6 +12,30 @@
 
 class QProcessEnvironment;
 
+// Runs items one at a time, in the order they were added
+class OperationQueue : public QObject
+{
+    Q_OBJECT
+
+public:
+    typedef std::function<void()> Next;
+    // Has to call next once it is done
+    typedef std::function<void(const Next &next)> Item;
+
+    explicit OperationQueue(QObject *parent = nullptr);
+    void add(const Item &item);
+    bool isRunning() const { return m_running; }
+
+signals:
+    void runningChanged();
+
+private:
+    void runNext();
+
+    bool m_running;
+    QQueue<Item> m_items;
+};
+
 // Runs the system git, with ssh using an app-private key and known_hosts.
 // The sandbox has no shell, so this binary stands in for what git would run
 // through one: it starts ssh with the app's options and answers password
@@ -20,7 +44,10 @@ class Git : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool available READ available CONSTANT)
+    // Files are being changed or committed, or git asked for something
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // Fetching, pushing or cloning, and all that belongs to it
+    Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
     Q_PROPERTY(QString storePath READ storePath WRITE setStorePath NOTIFY storePathChanged)
     Q_PROPERTY(bool isRepo READ isRepo NOTIFY isRepoChanged)
     Q_PROPERTY(QString authMode READ authMode WRITE setAuthMode NOTIFY settingsChanged)
@@ -46,7 +73,8 @@ public:
     static int runHelper(int argc, char *argv[]);
 
     bool available() const { return !m_program.isEmpty(); }
-    bool busy() const { return m_running || m_pending > 0; }
+    bool busy() const { return m_local.isRunning(); }
+    bool syncing() const { return m_network.isRunning(); }
     QString storePath() const { return m_storePath; }
     void setStorePath(const QString &path);
     bool isRepo() const;
@@ -67,7 +95,8 @@ public:
     QString remoteUrlDisplay() const;
 
     // Stages paths and commits them, does nothing outside a git repository.
-    // Git operations run one at a time, in the order they were asked for.
+    // Operations on the store's files run one at a time, in the order they
+    // were asked for. They don't wait for the network.
     void commit(const QStringList &paths, const QString &message, const Callback &callback);
     // Commits paths as they are, then runs change and commits again, without
     // another operation in between. All that change removes is in the history.
@@ -98,6 +127,7 @@ public:
 
 signals:
     void busyChanged();
+    void syncingChanged();
     void storePathChanged();
     void isRepoChanged();
     void settingsChanged();
@@ -119,13 +149,25 @@ private:
     QStringList configArgs() const;
     // Runs operation after the ones before it, callback gets its result
     void enqueue(const Operation &operation, const Callback &callback);
-    void runNext();
+    // Like enqueue(), for operations that use the network. These leave the files
+    // alone, but for the parts they pass to enqueueFor().
+    void enqueueNetwork(const Operation &operation, const Callback &callback);
+    static void add(OperationQueue *queue, const Operation &operation, const Callback &callback);
+    // Fails if the operations have moved on to another store than workPath
+    void enqueueFor(const QString &workPath, const Operation &operation, const Callback &callback);
     void refreshRemoteUrl();
-    void withUpstream(const std::function<void(bool hasUpstream)> &next);
+    // The remote and its branch that the current branch follows, or empty
+    void withUpstream(const QString &workPath,
+                      const std::function<void(const QString &remote, const QString &branch)> &next);
     void doCommit(const QStringList &paths, const QString &message, const Callback &callback);
-    void doPull(const Callback &callback);
-    void doPush(const Callback &callback);
-    // Merges FETCH_HEAD after a pull that conflicted and was undone
+    void commitAll(const Callback &callback);
+    // fetch and push run in the network queue, merge in the other one
+    void fetch(const QString &workPath, const std::function<void(const QVariantMap &result, bool hasUpstream)> &callback);
+    void merge(bool hasUpstream, const Callback &callback);
+    void fetchAndMerge(const QString &workPath, const Callback &callback);
+    void doPush(const QString &workPath, const Callback &callback);
+    void syncFetched(const QString &workPath, const QVariantMap &before, bool again, const Callback &callback);
+    // Merges FETCH_HEAD after a merge or rebase that conflicted and was undone
     void keepBoth(const QVariantMap &failed, const Callback &callback);
     void mergeFetched(const QStringList &deleted, const Callback &callback);
     static QStringList mergeArgs(const QString &command);
@@ -137,6 +179,9 @@ private:
     QString m_program;
     QString m_dataDir;
     QString m_storePath;
+    // Where operations run. Follows m_storePath once the ones asked for
+    // before it changed are done.
+    QString m_workPath;
     QString m_authMode;
     QString m_username;
     QString m_authorName;
@@ -144,9 +189,8 @@ private:
     bool m_rebaseOnPull;
     QString m_password;
     QString m_remoteUrl;
-    int m_pending;
-    bool m_running;
-    QQueue<std::function<void()>> m_queue;
+    OperationQueue m_local;
+    OperationQueue m_network;
 };
 
 #endif // GIT_H

@@ -12,7 +12,7 @@ Page {
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
-            busy: git.busy
+            busy: git.busy || git.syncing
             visible: git.available
 
             MenuItem {
@@ -28,19 +28,19 @@ Page {
             MenuItem {
                 text: qsTr("Push")
                 visible: git.isRepo
-                enabled: !git.busy
+                enabled: !git.syncing
                 onClicked: app.push()
             }
             MenuItem {
                 text: qsTr("Pull")
                 visible: git.isRepo
-                enabled: !git.busy
+                enabled: !git.syncing
                 onClicked: app.pull()
             }
             MenuItem {
                 text: qsTr("Sync")
                 visible: git.isRepo
-                enabled: !git.busy
+                enabled: !git.syncing
                 onClicked: app.sync()
             }
         }

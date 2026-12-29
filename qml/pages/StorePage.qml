@@ -165,7 +165,7 @@ Page {
         }
 
         PullDownMenu {
-            busy: git.busy || pgp.busy
+            busy: git.busy || git.syncing || pgp.busy
 
             MenuItem {
                 text: qsTr("Settings")
@@ -184,7 +184,7 @@ Page {
             MenuItem {
                 text: qsTr("Sync")
                 visible: store.initialized && git.isRepo
-                enabled: !git.busy
+                enabled: !git.syncing
                 onClicked: app.sync()
             }
             MenuItem {
