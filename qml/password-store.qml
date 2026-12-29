@@ -129,6 +129,11 @@ ApplicationWindow {
         return ""
     }
 
+    // The server refused the user, or a password was missing
+    function loginRefused(error) {
+        return /Permission denied|Authentication failed|could not read (Username|Password)/.test(error)
+    }
+
     function gitResult(doneText) {
         return function(result) {
             var conflicts = conflictText(result)
@@ -138,15 +143,45 @@ ApplicationWindow {
                 if (conflicts.length === 0)
                     notify(doneText)
             } else {
-                if (git.authMode === "password")
+                if (git.authMode === "password" && loginRefused(result.error))
                     git.forgetPassword()
                 notify(gitError(result.error))
             }
         }
     }
 
+    // Why the last sync failed, empty if it didn't
+    property string syncError
+
     function sync() {
-        withGitPassword(function() { git.sync(gitResult(qsTr("Synced"))) })
+        // The cover's button can't be disabled
+        if (git.syncing)
+            return
+        withGitPassword(function() {
+            git.sync(function(result) {
+                syncError = result.ok ? "" : gitError(result.error)
+                gitResult(qsTr("Synced"))(result)
+            })
+        })
+    }
+
+    // After a change. The first page shows what stays behind, so this only
+    // speaks up if there is something for the user to do.
+    function autoSync() {
+        if (git.remoteUrl.length === 0 || git.needsPassword)
+            return
+        git.syncLater(function(result) {
+            var before = syncError
+            syncError = result.ok ? "" : gitError(result.error)
+            var refused = loginRefused(result.error || "")
+            if (refused && git.authMode === "password")
+                git.forgetPassword()
+            if (conflictText(result).length > 0)
+                notify(conflictText(result))
+            else if (syncError !== before
+                     && (refused || result.unsolved || /Host key verification failed/.test(result.error || "")))
+                notify(syncError)
+        })
     }
 
     function pull() {
@@ -157,7 +192,8 @@ ApplicationWindow {
         withGitPassword(function() { git.push(gitResult(qsTr("Pushed"))) })
     }
 
-    // Reports a finished store change, the change is done even if git failed
+    // Reports a finished store change and syncs it. The change is done even
+    // if git failed.
     function storeResult(doneText) {
         return function(result) {
             if (!result.ok)
@@ -168,6 +204,8 @@ ApplicationWindow {
                 notify(conflictText(result))
             else if (doneText)
                 notify(doneText)
+            if (result.ok && !result.gitError)
+                autoSync()
         }
     }
 
@@ -234,8 +272,6 @@ ApplicationWindow {
             storeResult("")(result)
             if (isAlive(entryPage))
                 entryPage.reload(result.ok ? versions[0].path : entryPage.path)
-            if (result.ok && !result.gitError && git.remoteUrl.length > 0)
-                sync()
         })
     }
 

@@ -49,6 +49,8 @@ class Git : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     // Fetching, pushing or cloning, and all that belongs to it
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
+    // There are commits the server doesn't have, as far as known
+    Q_PROPERTY(bool unsynced READ unsynced NOTIFY unsyncedChanged)
     Q_PROPERTY(QString storePath READ storePath WRITE setStorePath NOTIFY storePathChanged)
     Q_PROPERTY(bool isRepo READ isRepo NOTIFY isRepoChanged)
     Q_PROPERTY(QString authMode READ authMode WRITE setAuthMode NOTIFY settingsChanged)
@@ -82,6 +84,7 @@ public:
     bool available() const { return !m_program.isEmpty(); }
     bool busy() const { return m_local.isRunning(); }
     bool syncing() const { return m_network.isRunning(); }
+    bool unsynced() const { return m_hasUnsynced && !m_remoteUrl.isEmpty(); }
     QString storePath() const { return m_storePath; }
     void setStorePath(const QString &path);
     bool isRepo() const;
@@ -116,12 +119,16 @@ public:
 
     // All callback results have ok and error. Pull and sync also name
     // the entries that conflicted: keptBoth were changed on both sides, and
-    // notDeleted were deleted on one side but changed on the other.
+    // notDeleted were deleted on one side but changed on the other. When a
+    // conflict could not be solved, unsolved is true.
     Q_INVOKABLE void clone(const QString &url, QJSValue callback);
     Q_INVOKABLE void init(QJSValue callback);
     Q_INVOKABLE void pull(QJSValue callback);
     Q_INVOKABLE void push(QJSValue callback);
     Q_INVOKABLE void sync(QJSValue callback);
+    // Syncs after a change. Does nothing, callback included, if a sync is
+    // waiting to start already; one that is running may have missed the change.
+    Q_INVOKABLE void syncLater(QJSValue callback);
     // Result: entries [{hash, author, time, message}]
     Q_INVOKABLE void log(QJSValue callback);
     // When a file with the content of blob was first committed. Result: time
@@ -136,6 +143,7 @@ public:
 signals:
     void busyChanged();
     void syncingChanged();
+    void unsyncedChanged();
     void storePathChanged();
     void isRepoChanged();
     void settingsChanged();
@@ -173,6 +181,8 @@ private:
     // another store than workPath
     void enqueueFor(const QString &workPath, const Operation &operation, const Callback &callback);
     void refreshRemoteUrl();
+    void refreshUnsynced(const QString &workPath, const std::function<void()> &next);
+    void doSync(const Callback &callback);
     // The remote and its branch that the current branch follows, or empty
     void withUpstream(const QString &workPath,
                       const std::function<void(const QString &remote, const QString &branch)> &next);
@@ -207,6 +217,8 @@ private:
     bool m_rebaseOnPull;
     QString m_password;
     QString m_remoteUrl;
+    bool m_hasUnsynced;
+    bool m_syncWaiting;
     bool m_finishing;
     QProcess *m_networkProcess;
     OperationQueue m_local;

@@ -14,7 +14,7 @@ Dialog {
         app.withGitPassword(function() {
             git.clone(url, function(result) {
                 if (!result.ok) {
-                    if (git.authMode === "password")
+                    if (git.authMode === "password" && app.loginRefused(result.error))
                         git.forgetPassword()
                     app.notify(app.gitError(result.error))
                 } else if (!store.initialized) {

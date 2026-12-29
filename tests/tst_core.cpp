@@ -1181,6 +1181,127 @@ private slots:
         QVERIFY(isSettled(path));
     }
 
+    // Each change gets a sync that starts after it, but not each its own
+    void syncLater()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        makeServerSlow(data.path(), 4);
+        engine.globalObject().setProperty("results", engine.newArray());
+        const QJSValue collect = engine.evaluate("(function(r) { results.push(r); })");
+        const auto add = [&](const QString &name) {
+            write(path, QStringList() << name + "=new");
+            call(engine, [&](QJSValue cb) { commit(git, QStringList() << name, cb); });
+            QVERIFY(git.unsynced());
+            git.syncLater(collect);
+        };
+        QTRY_VERIFY(!git.busy());
+        QVERIFY(!git.unsynced());
+        for (const QString &name : { QStringLiteral("b.gpg"), QStringLiteral("c.gpg"), QStringLiteral("d.gpg") })
+            add(name);
+        QTRY_VERIFY_WITH_TIMEOUT(!git.syncing(), 30000);
+        QCOMPARE(engine.evaluate("results.length").toInt(), 2);
+        QVERIFY(engine.evaluate("results[0].ok && results[1].ok").toBool());
+        QVERIFY(!git.unsynced());
+        run(data.filePath("laptop"), QStringList() << "pull" << "-q");
+        QCOMPARE(files(data.filePath("laptop")), files(path));
+    }
+
+    // What the user can do while an automatic sync waits for the server
+    void changesDuringSync()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        Pgp pgp(data.filePath("keys"));
+        const auto key = [&](const QString &name, const QString &passphrase) {
+            return call(engine, [&](QJSValue cb) { pgp.generateKey(name + " <key@example.com>", passphrase, cb); })
+                    .value("fingerprint").toString();
+        };
+        const QString locked = key("Locked", "secret");
+        const QString open = key("Open", "");
+        makeStores(data.path(), QStringList() << ".gpg-id=" + locked << "team/.gpg-id=" + open);
+        Git git(data.path());
+        PassStore store(path, &pgp, &git);
+        setUpGit(git, data.path());
+        call(engine, [&](QJSValue cb) { store.save("a", "text\n", "", "", cb); });
+        makeServerSlow(data.path(), 8);
+        pgp.forgetPassphrase();
+        engine.globalObject().setProperty("results", engine.newArray());
+        const QJSValue collect = engine.evaluate("(function(r) { results.push(r); })");
+        git.syncLater(collect);
+        QTRY_VERIFY(git.syncing() && !git.busy());
+
+        // The passphrase is asked for outside the queue, then it is tried again
+        QVariantMap r = call(engine, [&](QJSValue cb) { store.move("a", "team/a", "", cb); });
+        QVERIFY(!r.value("ok").toBool() && r.value("needPassphrase").toBool());
+        QVERIFY(store.exists("a") && !store.exists("team/a"));
+        pgp.setPassphrase("secret");
+        r = call(engine, [&](QJSValue cb) { store.move("a", "team/a", "", cb); });
+        QVERIFY2(r.value("ok").toBool() && !r.contains("gitError"), qPrintable(r.value("error").toString()));
+
+        // A save asked for right after other keys uses these
+        store.init("", QStringList() << open, collect);
+        store.save("b", "text\n", "", "", collect);
+        git.pull(collect);
+        QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 2, 5000);
+        QVERIFY(git.syncing());
+        pgp.forgetPassphrase();
+        for (const QString &entry : { QStringLiteral("team/a"), QStringLiteral("b") }) {
+            r = call(engine, [&](QJSValue cb) { store.decrypt(entry, cb); });
+            QCOMPARE(r.value("text").toString(), QStringLiteral("text\n"));
+        }
+
+        // Then the sync and the pull end, in that order
+        QTRY_COMPARE_WITH_TIMEOUT(engine.evaluate("results.length").toInt(), 4, 40000);
+        QVERIFY(engine.evaluate("results.every(function(r) { return r.ok && !r.gitError })").toBool());
+        QVERIFY(isSettled(path));
+        QVERIFY(call(engine, [&](QJSValue cb) { git.sync(cb); }).value("ok").toBool());
+        QVERIFY(!git.unsynced());
+        run(data.filePath("laptop"), QStringList() << "pull" << "-q");
+        QCOMPARE(files(data.filePath("laptop")), files(path));
+    }
+
+    void unsynced()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        const QString remote = data.filePath("remote.git");
+        run(path, QStringList() << "remote" << "set-url" << "origin" << data.filePath("missing"));
+        change(path, QStringList() << "b.gpg=new");
+        {
+            // Also after a restart
+            Git git(data.path());
+            setUpGit(git, data.path());
+            QTRY_VERIFY(git.unsynced());
+            QVERIFY(!call(engine, [&](QJSValue cb) { git.sync(cb); }).value("ok").toBool());
+            QVERIFY(git.unsynced());
+            // The password was forgotten: nothing is sent
+            git.setAuthMode(QStringLiteral("password"));
+            const QVariantMap r = call(engine, [&](QJSValue cb) { git.syncLater(cb); });
+            QVERIFY2(r.value("error").toString().contains("password"), qPrintable(r.value("error").toString()));
+            git.setAuthMode(QStringLiteral("none"));
+            call(engine, [&](QJSValue cb) { git.setRemoteUrl(remote, cb); });
+            QVERIFY(call(engine, [&](QJSValue cb) { git.sync(cb); }).value("ok").toBool());
+            QVERIFY(!git.unsynced());
+        }
+        // No remote, nothing to sync
+        run(path, QStringList() << "remote" << "remove" << "origin");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        QTRY_VERIFY(!git.busy());
+        QVERIFY(!git.unsynced());
+    }
+
     // A rebase or merge in a terminal, with its conflict solved: a sync must
     // not commit, finish or abort it
     void syncDuringOther()

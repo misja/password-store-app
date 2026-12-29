@@ -14,7 +14,12 @@ Dialog {
     }
 
     canAccept: pathError.length === 0
-    onAccepted: store.createFolder(newPath, app.storeResult(""))
+    onAccepted: {
+        store.createFolder(newPath, function(result) {
+            if (!result.ok)
+                app.notify(result.error)
+        })
+    }
 
     Column {
         width: parent.width

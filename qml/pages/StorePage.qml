@@ -128,18 +128,34 @@ Page {
     SilicaListView {
         id: listView
 
+        // Scrolled by the user, not by a row that appears above the entries
+        property bool scrolled
+
         anchors.fill: parent
         model: entries
+        onMovementStarted: scrolled = true
+        onMovementEnded: scrolled = !atYBeginning
 
         header: Column {
             width: listView.width
+            onHeightChanged: {
+                if (!listView.scrolled && !menu.active)
+                    listView.positionViewAtBeginning()
+            }
 
             PageHeader {
                 title: page.isRoot ? qsTr("Password Store") : store.nameOf(page.dir)
                 description: page.isRoot ? "" : page.dir
             }
 
-            VersionsItem {
+            WarningItem {
+                visible: page.isRoot && git.unsynced && !git.syncing
+                text: qsTr("Changes not synced")
+                description: git.needsPassword ? qsTr("Tap to enter the git password") : app.syncError.split("\n")[0]
+                onClicked: app.sync()
+            }
+
+            WarningItem {
                 property var entries: store.conflicted
 
                 visible: page.isRoot && entries.length > 0
@@ -165,6 +181,8 @@ Page {
         }
 
         PullDownMenu {
+            id: menu
+
             busy: git.busy || git.syncing || pgp.busy
 
             MenuItem {

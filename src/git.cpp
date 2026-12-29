@@ -33,10 +33,15 @@ const char *PasswordVariable = "PASSWORD_STORE_GIT_PASSWORD";
 // Credentials are only given to prompts that name this host
 const char *HostVariable = "PASSWORD_STORE_GIT_HOST";
 
-// The last few lines of output say what went wrong
+// The last few lines of output say what went wrong. Hints are about commands
+// the user doesn't see.
 QString errorText(const QString &output)
 {
-    QStringList lines = output.split(QLatin1Char('\n'), QString::SkipEmptyParts);
+    QStringList lines;
+    for (const QString &line : output.split(QLatin1Char('\n'), QString::SkipEmptyParts)) {
+        if (!line.startsWith(QLatin1String("hint:")))
+            lines << line;
+    }
     while (lines.size() > 4)
         lines.removeFirst();
     return lines.join(QLatin1Char('\n')).trimmed();
@@ -123,11 +128,14 @@ Git::Git(const QString &dataDir, QObject *parent)
     , m_dataDir(dataDir)
     , m_authMode(QStringLiteral("ssh-key"))
     , m_rebaseOnPull(true)
+    , m_hasUnsynced(false)
+    , m_syncWaiting(false)
     , m_finishing(false)
     , m_networkProcess(nullptr)
 {
     connect(&m_local, &OperationQueue::runningChanged, this, &Git::busyChanged);
     connect(&m_network, &OperationQueue::runningChanged, this, &Git::syncingChanged);
+    connect(this, &Git::remoteUrlChanged, this, &Git::unsyncedChanged);
     QDir().mkpath(m_dataDir + QStringLiteral("/ssh"));
 }
 
@@ -174,11 +182,15 @@ void Git::setStorePath(const QString &path)
     if (path == m_storePath)
         return;
     m_storePath = path;
+    m_hasUnsynced = false;
+    emit unsyncedChanged();
     emit storePathChanged();
     emit isRepoChanged();
     enqueue([this, path](const Callback &done) {
         m_workPath = path;
-        repair(done);
+        repair([this, done](const QVariantMap &repaired) {
+            refreshUnsynced(m_workPath, [done, repaired]() { done(repaired); });
+        });
     }, Callback());
     refreshRemoteUrl();
 }
@@ -431,7 +443,7 @@ void Git::enqueueChange(const Operation &operation, const Callback &callback)
         operation([this, done](const QVariantMap &result) {
             if (!isUnderWay())
                 QFile::remove(m_workPath + Marker);
-            done(result);
+            refreshUnsynced(m_workPath, [done, result]() { done(result); });
         });
     }, callback);
 }
@@ -489,8 +501,34 @@ void Git::repair(const Callback &callback)
 
 void Git::enqueueNetwork(const Operation &operation, const Callback &callback)
 {
-    if (!m_finishing)
-        add(&m_network, operation, callback);
+    if (m_finishing)
+        return;
+    add(&m_network, [this, operation](const Callback &done) {
+        const QString workPath = m_storePath;
+        operation([this, workPath, done](const QVariantMap &result) {
+            refreshUnsynced(workPath, [done, result]() { done(result); });
+        });
+    }, callback);
+}
+
+void Git::refreshUnsynced(const QString &workPath, const std::function<void()> &next)
+{
+    // For another store by now, or none
+    if (workPath != m_storePath || !isRepository(workPath)) {
+        next();
+        return;
+    }
+    runGit(QStringList() << QStringLiteral("rev-list") << QStringLiteral("--count") << QStringLiteral("HEAD")
+                         << QStringLiteral("--not") << QStringLiteral("--remotes=origin"),
+           [this, next](int exitCode, const QString &output) {
+        // Fails without a commit
+        const bool hasUnsynced = exitCode == 0 && output.trimmed() != QLatin1String("0");
+        if (hasUnsynced != m_hasUnsynced) {
+            m_hasUnsynced = hasUnsynced;
+            emit unsyncedChanged();
+        }
+        next();
+    }, workPath);
 }
 
 void Git::finish()
@@ -736,6 +774,7 @@ void Git::merge(bool hasUpstream, const Callback &callback)
             runGit(abort, [this, callback, failed](int exitCode, const QString &) {
                 emit storeChanged();
                 QVariantMap map = failed;
+                map.insert(QStringLiteral("unsolved"), true);
                 map.insert(QStringLiteral("error"),
                            tr("Changes on the server conflict with yours, the pull was undone:\n%1")
                                .arg(failed.value(QStringLiteral("error")).toString()));
@@ -936,16 +975,35 @@ void Git::push(QJSValue callback)
 
 void Git::sync(QJSValue callback)
 {
+    enqueueNetwork([this](const Callback &done) { doSync(done); }, jsCallback(callback));
+}
+
+void Git::syncLater(QJSValue callback)
+{
+    if (m_syncWaiting)
+        return;
+    m_syncWaiting = true;
     enqueueNetwork([this](const Callback &done) {
-        const QString workPath = m_storePath;
-        enqueueFor(workPath, [this](const Callback &committed) { commitAll(committed); },
-                   [this, workPath, done](const QVariantMap &committed) {
-            if (committed.value(QStringLiteral("ok")).toBool())
-                syncFetched(workPath, QVariantMap(), true, done);
-            else
-                done(committed);
-        });
+        m_syncWaiting = false;
+        doSync(done);
     }, jsCallback(callback));
+}
+
+void Git::doSync(const Callback &callback)
+{
+    // Forgotten while this waited
+    if (needsPassword()) {
+        callback(result(1, tr("The git password is needed")));
+        return;
+    }
+    const QString workPath = m_storePath;
+    enqueueFor(workPath, [this](const Callback &done) { commitAll(done); },
+               [this, workPath, callback](const QVariantMap &committed) {
+        if (committed.value(QStringLiteral("ok")).toBool())
+            syncFetched(workPath, QVariantMap(), true, callback);
+        else
+            callback(committed);
+    });
 }
 
 // before is the result of an earlier round, again allows one more

@@ -27,9 +27,10 @@ new store.
   the username, and `otpauth://totp/...` lines give one-time codes. To add
   one, edit the entry and scan the site's QR code with the camera or from a
   picture.
-- Every change is committed to git. Sync pulls, then pushes. If an entry was
-  also changed on the server, your version is kept next to it with
-  `-conflict-` and the time in its name, until you choose one of them.
+- Every change is committed to git and synced: pulled, then pushed. Without a
+  connection it waits for the next sync. If an entry was also changed on the
+  server, your version is kept next to it with `-conflict-` and the time in its
+  name, until you choose one of them.
 
 ## Requirements
 

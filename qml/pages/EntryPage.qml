@@ -172,7 +172,7 @@ Page {
                 description: store.folderOf(page.path)
             }
 
-            VersionsItem {
+            WarningItem {
                 visible: store.revision >= 0 && store.versions(page.path).length > 1
                 text: qsTr("Has several versions")
                 onClicked: pageStack.push(Qt.resolvedUrl("ChooseVersionPage.qml"), {
