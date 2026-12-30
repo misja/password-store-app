@@ -91,6 +91,16 @@ Page {
                 }
             }
 
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: urlField.visible
+                text: qsTr("The server this store syncs with. A new one has to be empty or have the same store.")
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryHighlightColor
+            }
+
             GitAuthSettings { }
 
             Button {

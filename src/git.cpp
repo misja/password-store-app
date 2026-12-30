@@ -595,12 +595,16 @@ void Git::refreshRemoteUrl()
             done(map);
         });
     }, [this](const QVariantMap &result) {
-        const QString url = result.value(QStringLiteral("url")).toString();
-        if (url != m_remoteUrl) {
-            m_remoteUrl = url;
-            emit remoteUrlChanged();
-        }
+        showRemoteUrl(result.value(QStringLiteral("url")).toString());
     });
+}
+
+void Git::showRemoteUrl(const QString &url)
+{
+    if (url == m_remoteUrl)
+        return;
+    m_remoteUrl = url;
+    emit remoteUrlChanged();
 }
 
 void Git::refreshAuthorKnown()
@@ -744,7 +748,7 @@ void Git::commitAll(const QString &message, const Callback &callback)
 }
 
 void Git::withUpstream(const QString &workPath,
-                       const std::function<void(const QString &remote, const QString &branch)> &next)
+                       const std::function<void(const QString &remote, const QString &branch, bool known)> &next)
 {
     runGit(QStringList() << QStringLiteral("for-each-ref")
                          << QStringLiteral("--format=%(HEAD)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(refname)")
@@ -752,50 +756,109 @@ void Git::withUpstream(const QString &workPath,
            [next](int exitCode, const QString &output) {
         for (const QString &line : output.split(QLatin1Char('\n'))) {
             const QStringList parts = line.split(QLatin1Char('\t'));
-            // A clone of an empty repository follows a branch that the
-            // server may never get
-            if (exitCode == 0 && parts.size() == 4 && parts.at(0) == QLatin1String("*") && !parts.at(2).isEmpty()
-                && output.contains(QStringLiteral("\trefs/remotes/%1/").arg(parts.at(1)))) {
-                next(parts.at(1), parts.at(2));
+            if (exitCode != 0 || parts.size() != 4 || parts.at(0) != QLatin1String("*") || parts.at(2).isEmpty())
+                continue;
+            const bool known = output.contains(QStringLiteral("\trefs/remotes/%1/").arg(parts.at(1)));
+            if (known || parts.at(1) == QLatin1String("origin")) {
+                next(parts.at(1), parts.at(2), known);
                 return;
             }
         }
-        next(QString(), QString());
+        next(QString(), QString(), false);
     }, workPath);
 }
 
-void Git::fetch(const QString &workPath,
-                const std::function<void(const QVariantMap &result, bool hasUpstream)> &callback)
+void Git::fetch(const QString &workPath, const Callback &callback)
 {
-    withUpstream(workPath, [this, workPath, callback](const QString &remote, const QString &branch) {
-        const bool hasUpstream = !branch.isEmpty();
-        // By its name, so a branch that is gone from the server is an error
-        runNetwork(QStringList() << QStringLiteral("fetch") << (hasUpstream ? remote : QStringLiteral("origin"))
-                             << (hasUpstream ? branch : QStringLiteral("HEAD")),
-               [callback, hasUpstream](int exitCode, const QString &output) {
-            QVariantMap map = result(exitCode, output);
-            if (output.contains(QLatin1String("couldn't find remote ref HEAD")))
-                map.insert(QStringLiteral("empty"), true);
-            callback(map, hasUpstream);
-        }, workPath, remoteHost());
+    withUpstream(workPath, [this, workPath, callback](const QString &remote, const QString &branch, bool known) {
+        if (branch.isEmpty())
+            fetchBranch(workPath, QStringLiteral("origin"), QStringLiteral("HEAD"), false, callback);
+        else
+            fetchBranch(workPath, remote, branch, !known, callback);
     });
 }
 
-// What git pull does after fetching
-void Git::merge(bool hasUpstream, const Callback &callback)
+void Git::fetchBranch(const QString &workPath, const QString &remote, const QString &branch, bool orMain,
+                      const Callback &callback)
+{
+    runNetwork(QStringList() << QStringLiteral("fetch") << remote << branch,
+               [this, workPath, remote, branch, orMain, callback](int exitCode, const QString &output) {
+        if (!output.contains(QLatin1String("couldn't find remote ref"))) {
+            callback(result(exitCode, output));
+            return;
+        }
+        // An empty server, or one with other branches only
+        runNetwork(QStringList() << QStringLiteral("ls-remote") << QStringLiteral("--heads") << remote,
+                   [this, workPath, remote, branch, orMain, callback](int exitCode, const QString &output) {
+            QVariantMap map = result(exitCode, output);
+            // ssh can add warnings to the output
+            if (exitCode == 0 && !output.contains(QRegularExpression(QStringLiteral("[0-9a-f]{40}\trefs/heads/")))) {
+                map.insert(QStringLiteral("empty"), true);
+            } else if (exitCode == 0 && orMain) {
+                fetchBranch(workPath, remote, QStringLiteral("HEAD"), false, callback);
+                return;
+            } else if (exitCode == 0) {
+                map = result(1, branch == QLatin1String("HEAD")
+                             ? tr("The server's main branch does not exist. Nothing was changed.")
+                             : tr("The server doesn't have the branch %1 of this store. Nothing was changed.")
+                               .arg(QString(branch).remove(QStringLiteral("refs/heads/"))));
+            }
+            callback(map);
+        }, workPath, remoteHost());
+    }, workPath, remoteHost());
+}
+
+void Git::checkFetched(const QString &workPath,
+                       const std::function<void(const QVariantMap &result, bool hasCommit)> &callback)
 {
     runGit(QStringList() << QStringLiteral("rev-parse") << QStringLiteral("--verify") << QStringLiteral("-q")
                          << QStringLiteral("HEAD"),
-           [this, hasUpstream, callback](int exitCode, const QString &) {
+           [this, workPath, callback](int exitCode, const QString &) {
+        if (exitCode != 0) {
+            callback(result(0, QString()), false);
+            return;
+        }
+        runGit(QStringList() << QStringLiteral("merge-base") << QStringLiteral("HEAD") << QStringLiteral("FETCH_HEAD"),
+               [this, workPath, callback](int exitCode, const QString &output) {
+            // 1 means they have no commit in common
+            if (exitCode != 1) {
+                callback(result(exitCode, output), true);
+                return;
+            }
+            runGit(QStringList() << QStringLiteral("ls-tree") << QStringLiteral("-r") << QStringLiteral("--name-only")
+                                 << QStringLiteral("-z") << QStringLiteral("FETCH_HEAD"),
+                   [callback](int exitCode, const QString &output) {
+                if (exitCode != 0) {
+                    callback(result(exitCode, output), true);
+                    return;
+                }
+                const QRegularExpression storeFile(QStringLiteral("(^|[/\\x00])\\.gpg-id\\x00|\\.gpg\\x00"));
+                callback(result(1, output.contains(storeFile)
+                                ? tr("The server has another store. Nothing was changed. To use that one, delete "
+                                     "the store on this phone in Settings and clone it.")
+                                : tr("The repository on the server isn't empty, but has no passwords. Nothing was "
+                                     "changed. Use an empty repository.")), true);
+            }, workPath);
+        }, workPath);
+    }, workPath);
+}
+
+// What git pull does after fetching. Not without a commit in common, that
+// would mix two stores or replace one, and not leaving out what the server
+// doesn't have, as git rebase alone does.
+void Git::merge(const Callback &callback)
+{
+    checkFetched(m_workPath, [this, callback](const QVariantMap &checked, bool hasCommit) {
+        if (!checked.value(QStringLiteral("ok")).toBool()) {
+            callback(checked);
+            return;
+        }
         QStringList args;
         // Without a commit there is nothing to rebase
-        if (!m_rebaseOnPull || exitCode != 0)
-            args << QStringLiteral("merge") << QStringLiteral("--no-edit") << QStringLiteral("FETCH_HEAD");
-        else if (hasUpstream)
-            // Without the commits that were removed from the branch on the server
-            args << QStringLiteral("rebase");
-        else
+        if (m_rebaseOnPull && hasCommit)
             args << QStringLiteral("rebase") << QStringLiteral("FETCH_HEAD");
+        else
+            args << QStringLiteral("merge") << QStringLiteral("--no-edit") << QStringLiteral("FETCH_HEAD");
         runGit(args, [this, callback](int exitCode, const QString &output) {
             if (exitCode == 0) {
                 emit storeChanged();
@@ -833,7 +896,7 @@ void Git::merge(bool hasUpstream, const Callback &callback)
 
 void Git::fetchAndMerge(const QString &workPath, const Callback &callback)
 {
-    fetch(workPath, [this, workPath, callback](const QVariantMap &fetched, bool hasUpstream) {
+    fetch(workPath, [this, workPath, callback](const QVariantMap &fetched) {
         // A new server has nothing to merge yet
         if (fetched.value(QStringLiteral("empty")).toBool()) {
             callback(result(0, QString()));
@@ -843,7 +906,7 @@ void Git::fetchAndMerge(const QString &workPath, const Callback &callback)
             callback(fetched);
             return;
         }
-        enqueueFor(workPath, [this, hasUpstream](const Callback &done) { merge(hasUpstream, done); }, callback);
+        enqueueFor(workPath, [this](const Callback &done) { merge(done); }, callback);
     });
 }
 
@@ -980,8 +1043,8 @@ void Git::doPush(const QString &workPath, const Callback &callback)
             callback(map);
         }, workPath, remoteHost());
     };
-    withUpstream(workPath, [this, workPath, callback, push](const QString &remote, const QString &branch) {
-        if (!branch.isEmpty()) {
+    withUpstream(workPath, [this, workPath, callback, push](const QString &remote, const QString &branch, bool known) {
+        if (known) {
             push(QStringList() << remote << QStringLiteral("HEAD:") + branch);
             return;
         }
@@ -1029,7 +1092,26 @@ void Git::pull(QJSValue callback)
 
 void Git::push(QJSValue callback)
 {
-    enqueueNetwork([this](const Callback &done) { doPush(m_storePath, done); }, jsCallback(callback));
+    enqueueNetwork([this](const Callback &done) {
+        const QString workPath = m_storePath;
+        // Only to a server that is empty or has this store
+        fetch(workPath, [this, workPath, done](const QVariantMap &fetched) {
+            if (fetched.value(QStringLiteral("empty")).toBool()) {
+                doPush(workPath, done);
+                return;
+            }
+            if (!fetched.value(QStringLiteral("ok")).toBool()) {
+                done(fetched);
+                return;
+            }
+            checkFetched(workPath, [this, workPath, done](const QVariantMap &checked, bool) {
+                if (checked.value(QStringLiteral("ok")).toBool())
+                    doPush(workPath, done);
+                else
+                    done(checked);
+            });
+        });
+    }, jsCallback(callback));
 }
 
 void Git::sync(QJSValue callback)
@@ -1134,16 +1216,61 @@ void Git::log(QJSValue callback)
 
 void Git::setRemoteUrl(const QString &url, QJSValue callback)
 {
-    enqueue([this, url](const Callback &done) {
-        runGit(QStringList() << QStringLiteral("remote") << QStringLiteral("get-url") << QStringLiteral("origin"),
-               [this, url, done](int exitCode, const QString &) {
-            runGit(QStringList() << QStringLiteral("remote")
-                                 << (exitCode == 0 ? QStringLiteral("set-url") : QStringLiteral("add"))
-                                 << QStringLiteral("--") << QStringLiteral("origin") << url,
-                   [done](int exitCode, const QString &output) { done(result(exitCode, output)); });
-        });
+    const QString workPath = m_storePath;
+    // Not while a sync uses the old one
+    enqueueNetwork([this, url, workPath](const Callback &done) {
+        enqueueChange([this, url, workPath](const Callback &done) {
+            if (m_workPath != workPath || m_storePath != workPath) {
+                done(result(1, tr("The store folder was changed")));
+                return;
+            }
+            runGit(QStringList() << QStringLiteral("config") << QStringLiteral("--get")
+                                 << QStringLiteral("remote.origin.url"),
+                   [this, url, done](int exitCode, const QString &output) {
+                const QString oldUrl = output.trimmed();
+                if (exitCode == 0 && oldUrl == url) {
+                    done(result(0, QString()));
+                    return;
+                }
+                const bool isNew = exitCode != 0;
+                // First, so nothing counts as synced with the new one if the
+                // app is killed in between
+                forgetRemoteBranches([this, url, oldUrl, isNew, done](const QVariantMap &forgotten) {
+                    if (!forgotten.value(QStringLiteral("ok")).toBool()) {
+                        done(forgotten);
+                        return;
+                    }
+                    runGit(QStringList() << QStringLiteral("remote")
+                                         << (isNew ? QStringLiteral("add") : QStringLiteral("set-url"))
+                                         << QStringLiteral("--") << QStringLiteral("origin") << url,
+                           [this, url, oldUrl, isNew, done](int exitCode, const QString &output) {
+                        if (exitCode == 0) {
+                            if (hostOf(url) != hostOf(isNew ? QString() : oldUrl))
+                                forgetPassword();
+                            showRemoteUrl(url);
+                        }
+                        done(result(exitCode, output));
+                    });
+                });
+            });
+        }, done);
     }, jsCallback(callback));
-    refreshRemoteUrl();
+}
+
+void Git::forgetRemoteBranches(const Callback &callback)
+{
+    runGit(QStringList() << QStringLiteral("for-each-ref") << QStringLiteral("--format=%(refname:lstrip=2)")
+                         << QStringLiteral("refs/remotes/origin"),
+           [this, callback](int exitCode, const QString &output) {
+        const QStringList branches = output.split(QLatin1Char('\n'), QString::SkipEmptyParts);
+        if (exitCode != 0 || branches.isEmpty()) {
+            callback(result(exitCode, output));
+            return;
+        }
+        runGit(QStringList() << QStringLiteral("branch") << QStringLiteral("-d") << QStringLiteral("-r")
+                             << QStringLiteral("--") << branches,
+               [callback](int exitCode, const QString &output) { callback(result(exitCode, output)); });
+    });
 }
 
 void Git::generateSshKey(QJSValue callback)

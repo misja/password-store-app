@@ -825,7 +825,7 @@ private slots:
         }
     }
 
-    // The same as git pull --rebase
+    // The phone may have the only copy of what the server lost
     void pullRewrittenHistory()
     {
         QTemporaryDir data;
@@ -844,14 +844,16 @@ private slots:
         setUpGit(git, data.path());
         const QVariantMap r = call(engine, [&](QJSValue cb) { git.pull(cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
-        QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "a.gpg=server" << "c.gpg=phone");
+        QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "a.gpg=server" << "c.gpg=phone"
+                                             << "removed.gpg=x");
     }
 
     void cloneEmpty_data()
     {
         QTest::addColumn<bool>("laptopFirst");
         QTest::newRow("phone first") << false;
-        // On a branch with another name than the one the clone follows
+        // With a store of its own, on a branch with another name than the
+        // one the clone follows
         QTest::newRow("laptop first") << true;
     }
 
@@ -884,12 +886,13 @@ private slots:
         for (const QString &item : { QStringLiteral(".gpg-id=K"), QStringLiteral("a.gpg=phone") }) {
             write(path, QStringList() << item);
             r = call(engine, [&](QJSValue cb) { git.sync(cb); });
-            QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+            QCOMPARE(r.value("ok").toBool(), !laptopFirst);
         }
         QCOMPARE(run(remote, QStringList() << "for-each-ref" << "--format=x").split('\n').size(), 1);
         run(data.path(), QStringList() << "clone" << "-q" << "remote.git" << "check");
-        QCOMPARE(files(data.filePath("check")), QStringList() << ".gpg-id=K" << "a.gpg=phone"
-                 << (laptopFirst ? QStringList() << "b.gpg=laptop" : QStringList()));
+        QCOMPARE(files(data.filePath("check")), laptopFirst ? QStringList() << "b.gpg=laptop"
+                                                            : QStringList() << ".gpg-id=K" << "a.gpg=phone");
+        QCOMPARE(files(path), QStringList() << ".gpg-id=K" << "a.gpg=phone");
     }
 
     // The branch is gone, another one must not take its place
@@ -913,7 +916,7 @@ private slots:
         setUpGit(git, data.path());
         const QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
         QVERIFY(!r.value("ok").toBool());
-        QVERIFY2(r.value("error").toString().contains("couldn't find remote ref"), qPrintable(r.value("error").toString()));
+        QVERIFY2(r.value("error").toString().contains("doesn't have the branch " + branch), qPrintable(r.value("error").toString()));
         QCOMPARE(files(store), before);
         QVERIFY(isSettled(store));
     }
@@ -935,35 +938,213 @@ private slots:
         QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "a.gpg=base");
     }
 
-    // A store of its own, with the same keys, meets a server with entries. Its
-    // branch has another name.
+    // A store of its own, with the same keys, meets a server with entries
     void firstSyncToUsedServer()
     {
         QTemporaryDir data;
         QJSEngine engine;
         JsCallback::setEngine(&engine);
         const QString store = data.filePath("store");
+        const QString remote = data.filePath("remote.git");
         makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        const QString onServer = run(remote, QStringList() << "for-each-ref");
         QVERIFY(QDir(store).removeRecursively());
         run(data.path(), QStringList() << "init" << "-q" << "store");
-        run(store, QStringList() << "remote" << "add" << "origin" << data.filePath("remote.git"));
-        run(store, QStringList() << "checkout" << "-q" << "-b" << "phone");
+        run(store, QStringList() << "remote" << "add" << "origin" << remote);
         change(store, QStringList() << ".gpg-id=K" << "c.gpg=phone");
         Git git(data.path());
         setUpGit(git, data.path());
-        QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        QVERIFY(!r.value("ok").toBool());
+        QVERIFY2(r.value("error").toString().contains("another store"), qPrintable(r.value("error").toString()));
+        QCOMPARE(files(store), QStringList() << ".gpg-id=K" << "c.gpg=phone");
+        QCOMPARE(run(remote, QStringList() << "for-each-ref"), onServer);
+    }
+
+    void moveToServer_data()
+    {
+        QTest::addColumn<QString>("server");
+        QTest::addColumn<QString>("error"); // Empty if the store can move there
+        QTest::newRow("empty") << "empty" << "";
+        QTest::newRow("same store") << "same" << "";
+        QTest::newRow("same store, newer") << "newer" << "";
+        QTest::newRow("same store, older") << "older" << "";
+        QTest::newRow("same store, main branch renamed") << "renamed" << "";
+        QTest::newRow("same store, on a branch that isn't main") << "mirror" << "";
+        QTest::newRow("another store") << "other" << "another store";
+        QTest::newRow("another store, keys in a folder only") << "folder" << "another store";
+        QTest::newRow("another store on another branch") << "branch" << "another store";
+        QTest::newRow("readme") << "readme" << "has no passwords";
+        QTest::newRow("no main branch") << "headless" << "main branch does not exist";
+    }
+
+    // A synced store with a change gets another address
+    void moveToServer()
+    {
+        QFETCH(QString, server);
+        QFETCH(QString, error);
+        const QStringList phone = QStringList() << ".gpg-id=K" << "a.gpg=base" << "b.gpg=base" << "c.gpg=phone";
+        for (const QString &action : { QStringLiteral("sync"), QStringLiteral("pull"), QStringLiteral("push") }) {
+            for (bool rebase : { true, false }) {
+                QTemporaryDir data;
+                QJSEngine engine;
+                JsCallback::setEngine(&engine);
+                const QString store = data.filePath("store");
+                const QString remote = data.filePath("new.git");
+                const QString other = data.filePath("other");
+                makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base" << "commit" << "b.gpg=base");
+                run(data.path(), QStringList() << "init" << "-q" << "--bare" << "new.git");
+                // ssh adds its warnings to what git says
+                makeScript(data.filePath("warn"), "echo 'Warning: Permanently added refs/heads/' >&2; exec git-upload-pack \"$@\"");
+                run(store, QStringList() << "config" << "remote.origin.uploadpack" << data.filePath("warn"));
+                if (server == "same" || server == "newer" || server == "older" || server == "renamed"
+                    || server == "mirror") {
+                    run(data.path(), QStringList() << "clone" << "-q" << "laptop" << "other");
+                    if (server == "newer")
+                        change(other, QStringList() << "n.gpg=new");
+                    if (server == "renamed")
+                        run(other, QStringList() << "checkout" << "-q" << "-b" << "different");
+                    if (server == "mirror")
+                        run(other, QStringList() << "push" << "-q" << remote << "HEAD~1:refs/heads/different");
+                    if (server == "older")
+                        run(other, QStringList() << "reset" << "-q" << "--hard" << "HEAD~1");
+                } else if (server != "empty") {
+                    run(data.path(), QStringList() << "init" << "-q" << "other");
+                    if (server == "branch" || server == "headless")
+                        run(other, QStringList() << "checkout" << "-q" << "-b" << "different");
+                    change(other, server == "readme" ? QStringList() << "README.md=x"
+                                : server == "folder" ? QStringList() << "work/.gpg-id=K" << "README.md=x"
+                                                     : QStringList() << ".gpg-id=K" << "a.gpg=other");
+                }
+                if (server != "empty")
+                    run(other, QStringList() << "push" << "-q" << remote << "HEAD");
+                if (server == "branch" || server == "renamed" || server == "mirror")
+                    run(remote, QStringList() << "symbolic-ref" << "HEAD" << "refs/heads/different");
+                if (server == "headless")
+                    run(remote, QStringList() << "symbolic-ref" << "HEAD" << "refs/heads/missing");
+                change(store, QStringList() << "c.gpg=phone");
+                const QString onServer = run(remote, QStringList() << "for-each-ref");
+                const QString onPhone = run(store, QStringList() << "rev-parse" << "HEAD");
+
+                Git git(data.path());
+                setUpGit(git, data.path());
+                git.setRebaseOnPull(rebase);
+                const auto act = [&](QJSValue cb) {
+                    if (action == "sync")
+                        git.sync(cb);
+                    else if (action == "pull")
+                        git.pull(cb);
+                    else
+                        git.push(cb);
+                };
+                QVariantMap r = call(engine, [&](QJSValue cb) { git.setRemoteUrl(remote, cb); });
+                QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+                QCOMPARE(git.remoteUrl(), remote);
+                QVERIFY(git.unsynced());
+                r = call(engine, act);
+
+                if (!error.isEmpty()) {
+                    QVERIFY(!r.value("ok").toBool());
+                    QVERIFY2(r.value("error").toString().contains(error), qPrintable(r.value("error").toString()));
+                    QCOMPARE(run(remote, QStringList() << "for-each-ref"), onServer);
+                    QCOMPARE(run(store, QStringList() << "rev-parse" << "HEAD"), onPhone);
+                    QVERIFY(isSettled(store));
+                    QVERIFY(git.unsynced());
+                    // And back
+                    r = call(engine, [&](QJSValue cb) { git.setRemoteUrl(data.filePath("remote.git"), cb); });
+                    QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+                    r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+                    QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+                    QVERIFY(!git.unsynced());
+                    QCOMPARE(files(store), phone);
+                    run(data.filePath("laptop"), QStringList() << "pull" << "-q");
+                    QCOMPARE(files(data.filePath("laptop")), phone);
+                    continue;
+                }
+                // The server has more, so push alone is refused by git
+                if (server == "newer" && action == "push") {
+                    QVERIFY(!r.value("ok").toBool());
+                    QCOMPARE(run(remote, QStringList() << "for-each-ref"), onServer);
+                    continue;
+                }
+                QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+                const QStringList expected = server == "newer" ? phone + (QStringList() << "n.gpg=new") : phone;
+                QCOMPARE(files(store), expected);
+                QVERIFY(isSettled(store));
+                QCOMPARE(git.unsynced(), action == "pull");
+                if (action == "pull")
+                    continue;
+                const QString master = run(store, QStringList() << "rev-parse" << "--abbrev-ref" << "HEAD");
+                const QString branch = server == "renamed" ? "different" : master;
+                QCOMPARE(run(remote, QStringList() << "for-each-ref" << "--format=%(refname:short)"),
+                         server == "mirror" ? "different\n" + master : branch);
+                run(data.path(), QStringList() << "clone" << "-q" << "-b" << branch << "new.git" << "check");
+                QCOMPARE(files(data.filePath("check")), expected);
+                // It stays with that branch, also back at the old server
+                for (const QString &address : { remote, data.filePath("remote.git") }) {
+                    change(store, QStringList() << "last.gpg=" + address);
+                    r = call(engine, [&](QJSValue cb) { git.setRemoteUrl(address, cb); });
+                    QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+                    r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+                    QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+                    const QString dir = address == remote ? "check" : "laptop";
+                    run(data.filePath(dir), QStringList() << "pull" << "-q");
+                    QVERIFY(files(data.filePath(dir)).contains("last.gpg=" + address));
+                }
+            }
+        }
+    }
+
+    // The sync that runs ends with the server it began with
+    void changeAddressDuringSync()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        const QString remote = data.filePath("new.git");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        run(data.path(), QStringList() << "init" << "-q" << "--bare" << "new.git");
+        change(store, QStringList() << "c.gpg=phone");
+        makeServerSlow(data.path(), 2);
+        Git git(data.path());
+        setUpGit(git, data.path());
+        QTRY_VERIFY(git.unsynced());
+        git.sync(QJSValue());
+        QVERIFY(git.syncing());
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.setRemoteUrl(remote, cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
-        QStringList expected = QStringList() << ".gpg-id=K" << "a.gpg=base" << "c.gpg=phone";
-        QCOMPARE(files(store), expected);
         run(data.filePath("laptop"), QStringList() << "pull" << "-q");
-        QCOMPARE(files(data.filePath("laptop")), expected);
-        // And stays with that branch
-        changeOnLaptop(data.path(), QStringList() << "d.gpg=laptop");
-        change(store, QStringList() << "e.gpg=phone");
-        r = call(engine, [&](QJSValue cb) { git.sync(cb); });
+        QVERIFY(files(data.filePath("laptop")).contains("c.gpg=phone"));
+        QCOMPARE(run(remote, QStringList() << "for-each-ref"), QString());
+        QVERIFY(git.unsynced());
+    }
+
+    void changeAddressPassword_data()
+    {
+        QTest::addColumn<QString>("url");
+        QTest::addColumn<bool>("forgotten");
+        QTest::newRow("same host") << "https://one.example/renamed.git" << false;
+        QTest::newRow("same address") << "https://one.example/store.git" << false;
+        QTest::newRow("another host") << "https://two.example/store.git" << true;
+    }
+
+    void changeAddressPassword()
+    {
+        QFETCH(QString, url);
+        QFETCH(bool, forgotten);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        makeStores(data.path(), QStringList() << ".gpg-id=K");
+        run(data.filePath("store"), QStringList() << "remote" << "set-url" << "origin" << "https://one.example/store.git");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        git.setAuthMode(QStringLiteral("password"));
+        git.setPassword(QStringLiteral("secret"));
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.setRemoteUrl(url, cb); });
         QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
-        run(data.filePath("laptop"), QStringList() << "pull" << "-q");
-        QCOMPARE(files(data.filePath("laptop")), expected << "d.gpg=laptop" << "e.gpg=phone");
+        QCOMPARE(git.needsPassword(), forgotten);
     }
 
     // The server gets a commit between the fetch and the push

@@ -188,19 +188,31 @@ private:
     // another store than workPath
     void enqueueFor(const QString &workPath, const Operation &operation, const Callback &callback);
     void refreshRemoteUrl();
+    void showRemoteUrl(const QString &url);
+    // What is known of the server, after its address changed
+    void forgetRemoteBranches(const Callback &callback);
     void refreshAuthorKnown();
     void refreshUnsynced(const QString &workPath, const std::function<void()> &next);
     void doSync(const Callback &callback);
-    // The remote and its branch that the current branch follows, or empty,
-    // also as long as nothing is known of the remote
+    // The remote and its branch that the current branch follows, or empty.
+    // Not known if nothing was fetched from the remote yet, like after cloning
+    // an empty repository or changing the address: it may not have the branch.
     void withUpstream(const QString &workPath,
-                      const std::function<void(const QString &remote, const QString &branch)> &next);
+                      const std::function<void(const QString &remote, const QString &branch, bool known)> &next);
     void doCommit(const QStringList &paths, const QString &message, const Callback &callback);
     void commitAll(const QString &message, const Callback &callback);
     void doChange(const Change &change, const Callback &callback);
     // fetch and push run in the network queue, merge in the other one
-    void fetch(const QString &workPath, const std::function<void(const QVariantMap &result, bool hasUpstream)> &callback);
-    void merge(bool hasUpstream, const Callback &callback);
+    // The result has empty set if the server has no branches yet
+    void fetch(const QString &workPath, const Callback &callback);
+    // With orMain the server's main branch if it doesn't have branch
+    void fetchBranch(const QString &workPath, const QString &remote, const QString &branch, bool orMain,
+                     const Callback &callback);
+    // Fails if what was fetched and the store have no commit in common.
+    // hasCommit is false as long as the store has none.
+    void checkFetched(const QString &workPath,
+                      const std::function<void(const QVariantMap &result, bool hasCommit)> &callback);
+    void merge(const Callback &callback);
     void fetchAndMerge(const QString &workPath, const Callback &callback);
     void doPush(const QString &workPath, const Callback &callback);
     void syncFetched(const QString &workPath, const QVariantMap &before, bool again, const Callback &callback);
