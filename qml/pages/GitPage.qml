@@ -28,19 +28,19 @@ Page {
             }
             MenuItem {
                 text: qsTr("Push")
-                visible: git.isRepo
+                visible: git.remoteUrl.length > 0
                 enabled: !git.syncing
                 onClicked: app.push()
             }
             MenuItem {
                 text: qsTr("Pull")
-                visible: git.isRepo
+                visible: git.remoteUrl.length > 0
                 enabled: !git.syncing
                 onClicked: app.pull()
             }
             MenuItem {
                 text: qsTr("Sync")
-                visible: git.isRepo
+                visible: git.remoteUrl.length > 0
                 enabled: !git.syncing
                 onClicked: app.sync()
             }
@@ -87,7 +87,15 @@ Page {
 
             GitAuthSettings { }
 
+            Item {
+                width: 1
+                height: Theme.paddingLarge
+                visible: forgetButton.visible
+            }
+
             Button {
+                id: forgetButton
+
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: appSettings.gitAuth === "password"
                 enabled: !git.needsPassword

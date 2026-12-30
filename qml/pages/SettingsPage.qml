@@ -156,6 +156,11 @@ Page {
                 color: Theme.secondaryHighlightColor
             }
 
+            Item {
+                width: 1
+                height: Theme.paddingLarge
+            }
+
             ButtonLayout {
                 Button {
                     text: qsTr("Set keys for store")

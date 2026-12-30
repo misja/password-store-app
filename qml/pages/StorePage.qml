@@ -221,7 +221,7 @@ Page {
             }
             MenuItem {
                 text: qsTr("Sync")
-                visible: git.isRepo
+                visible: git.remoteUrl.length > 0
                 enabled: !git.syncing
                 onClicked: app.sync()
             }

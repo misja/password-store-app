@@ -58,6 +58,11 @@ Column {
             color: Theme.highlightColor
         }
 
+        Item {
+            width: 1
+            height: Theme.paddingLarge
+        }
+
         ButtonLayout {
             Button {
                 text: qsTr("Copy public key")

@@ -66,6 +66,9 @@ Dialog {
                 placeholderText: label
                 errorHighlight: text.length > 0 && text !== passphraseField.text
                 description: errorHighlight ? qsTr("Passphrases differ") : ""
+                EnterKey.enabled: dialog.canAccept
+                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                EnterKey.onClicked: dialog.accept()
             }
 
             Label {
@@ -77,5 +80,7 @@ Dialog {
                 color: Theme.secondaryHighlightColor
             }
         }
+
+        VerticalScrollDecorator { }
     }
 }

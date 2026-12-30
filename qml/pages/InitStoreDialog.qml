@@ -129,6 +129,11 @@ Dialog {
                 }
             }
 
+            Item {
+                width: 1
+                height: Theme.paddingLarge
+            }
+
             ButtonLayout {
                 Button {
                     text: qsTr("Generate key")

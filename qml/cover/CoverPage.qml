@@ -111,7 +111,7 @@ CoverBackground {
     }
 
     CoverActionList {
-        enabled: !cover.copied && store.initialized && git.isRepo
+        enabled: !cover.copied && store.initialized && git.remoteUrl.length > 0
 
         CoverAction {
             iconSource: "image://theme/icon-cover-search"
@@ -128,7 +128,7 @@ CoverBackground {
     }
 
     CoverActionList {
-        enabled: !cover.copied && store.initialized && !git.isRepo
+        enabled: !cover.copied && store.initialized && git.remoteUrl.length === 0
 
         CoverAction {
             iconSource: "image://theme/icon-cover-search"

@@ -24,8 +24,9 @@ Page {
         anchors.fill: parent
         header: PageHeader { title: qsTr("History") }
 
-        delegate: ListItem {
-            contentHeight: column.height + 2 * Theme.paddingMedium
+        delegate: Item {
+            width: ListView.view.width
+            height: column.height + 2 * Theme.paddingMedium
 
             Column {
                 id: column
@@ -39,6 +40,7 @@ Page {
                     text: modelData.message
                     wrapMode: Text.Wrap
                     font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.highlightColor
                 }
                 Label {
                     width: parent.width
@@ -46,7 +48,7 @@ Page {
                           + Format.formatDate(modelData.time, Formatter.DurationElapsed)
                     font.pixelSize: Theme.fontSizeExtraSmall
                     truncationMode: TruncationMode.Fade
-                    color: Theme.secondaryColor
+                    color: Theme.secondaryHighlightColor
                 }
             }
         }

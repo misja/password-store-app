@@ -104,6 +104,7 @@ Page {
 
             contentHeight: column.height + 2 * Theme.paddingMedium
             menu: contextMenu
+            onClicked: openMenu()
 
             Column {
                 id: column
