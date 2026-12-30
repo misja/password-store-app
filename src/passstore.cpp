@@ -120,6 +120,8 @@ PassStore::PassStore(const QString &defaultRootPath, Pgp *pgp, Git *git, QObject
     connect(m_git, &Git::storeChanged, this, &PassStore::refresh);
     // Older versions kept entry names readable here
     QSettings().remove(QStringLiteral("recent"));
+    // What the last run could not delete
+    QDir(Git::deletedPath(m_defaultRootPath)).removeRecursively();
 }
 
 void PassStore::setRootPath(const QString &path)
@@ -131,6 +133,11 @@ void PassStore::setRootPath(const QString &path)
     m_git->setStorePath(m_rootPath);
     emit rootPathChanged();
     refresh();
+}
+
+bool PassStore::inOwnFolder() const
+{
+    return m_rootPath == m_defaultRootPath && !QFileInfo(m_rootPath).isSymLink();
 }
 
 bool PassStore::initialized() const
@@ -769,6 +776,19 @@ void PassStore::remove(const QString &path, const QString &blob, QJSValue callba
         refresh();
         changed(success(), QStringList() << (folder ? path : path + Extension), tr("Remove %1 from store.").arg(path));
     }, callback);
+}
+
+void PassStore::deleteStore(QJSValue callback)
+{
+    if (!inOwnFolder()) {
+        JsCallback::call(callback, failure(tr("The store is not in the app's own folder")));
+        return;
+    }
+    m_git->deleteStore([callback](const QVariantMap &result) {
+        if (result.value(QStringLiteral("ok")).toBool())
+            QSettings().remove(QStringLiteral("used"));
+        JsCallback::call(callback, result);
+    });
 }
 
 void PassStore::init(const QString &dir, const QStringList &keyIds, QJSValue callback)

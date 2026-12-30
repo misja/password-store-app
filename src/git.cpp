@@ -702,6 +702,81 @@ void Git::doChange(const Change &change, const Callback &callback)
     });
 }
 
+QString Git::deletedPath(const QString &storePath)
+{
+    return storePath + QStringLiteral(".deleted");
+}
+
+void Git::deleteStore(const Callback &callback)
+{
+    const QString storePath = m_storePath;
+    enqueueNetwork([this, storePath](const Callback &done) {
+        enqueueChange([this, storePath](const Callback &done) {
+            if (m_workPath != storePath || m_storePath != storePath) {
+                done(result(1, tr("The store folder was changed")));
+                return;
+            }
+            // In one step, or a sync could delete on the server what is gone
+            // already when the app is killed
+            const QString deleted = deletedPath(storePath);
+            if (QFileInfo(storePath).isSymLink() || !QDir(deleted).removeRecursively()
+                || ::rename(QFile::encodeName(storePath).constData(), QFile::encodeName(deleted).constData()) != 0) {
+                done(result(1, tr("Could not delete the store. Nothing was changed.")));
+                return;
+            }
+            m_hasUnsynced = false;
+            showRemoteUrl(QString());
+            forgetPassword();
+            refreshAuthorKnown();
+            emit unsyncedChanged();
+            emit isRepoChanged();
+            emit storeChanged();
+            QVariantMap map = result(0, QString());
+            if (!QDir(deleted).removeRecursively())
+                map.insert(QStringLiteral("error"),
+                           tr("Some files could not be deleted. The app tries again when it starts."));
+            done(map);
+        }, done);
+    }, callback);
+}
+
+void Git::checkServerCopy(QJSValue callback)
+{
+    enqueue([this](const Callback &done) {
+        const auto finish = [done](const QString &copy) {
+            QVariantMap map = result(0, QString());
+            map.insert(QStringLiteral("copy"), copy);
+            done(map);
+        };
+        if (!isRepository(m_workPath)) {
+            finish(QStringLiteral("none"));
+            return;
+        }
+        runGit(QStringList() << QStringLiteral("config") << QStringLiteral("--get")
+                             << QStringLiteral("remote.origin.url"),
+               [this, finish](int exitCode, const QString &) {
+            // 1 means there is none, others that git can't tell
+            if (exitCode != 0) {
+                finish(exitCode == 1 ? QStringLiteral("none") : QStringLiteral("partial"));
+                return;
+            }
+            // All, as HEAD isn't the store's branch during a rebase
+            runGit(QStringList() << QStringLiteral("rev-list") << QStringLiteral("--count") << QStringLiteral("--all")
+                                 << QStringLiteral("--not") << QStringLiteral("--remotes=origin"),
+                   [this, finish](int exitCode, const QString &output) {
+                if (exitCode != 0 || output.trimmed() != QLatin1String("0")) {
+                    finish(QStringLiteral("partial"));
+                    return;
+                }
+                runGit(QStringList() << QStringLiteral("status") << QStringLiteral("--porcelain"),
+                       [finish](int exitCode, const QString &output) {
+                    finish(exitCode == 0 && output.isEmpty() ? QStringLiteral("full") : QStringLiteral("partial"));
+                });
+            });
+        });
+    }, jsCallback(callback));
+}
+
 void Git::doCommit(const QStringList &paths, const QString &message, const Callback &callback)
 {
     if (!isRepository(m_workPath)) {
@@ -1079,6 +1154,10 @@ void Git::pull(QJSValue callback)
 {
     enqueueNetwork([this](const Callback &done) {
         const QString workPath = m_storePath;
+        if (!isRepository(workPath)) {
+            done(result(0, QString()));
+            return;
+        }
         // What isn't committed could be lost when a merge has to be undone
         enqueueFor(workPath, [this](const Callback &committed) { commitAll(tr("Sync"), committed); },
                    [this, workPath, done](const QVariantMap &committed) {
@@ -1094,6 +1173,10 @@ void Git::push(QJSValue callback)
 {
     enqueueNetwork([this](const Callback &done) {
         const QString workPath = m_storePath;
+        if (!isRepository(workPath)) {
+            done(result(0, QString()));
+            return;
+        }
         // Only to a server that is empty or has this store
         fetch(workPath, [this, workPath, done](const QVariantMap &fetched) {
             if (fetched.value(QStringLiteral("empty")).toBool()) {
@@ -1132,6 +1215,11 @@ void Git::syncLater(QJSValue callback)
 
 void Git::doSync(const Callback &callback)
 {
+    // Deleted while this waited
+    if (!isRepository(m_storePath)) {
+        callback(result(0, QString()));
+        return;
+    }
     // Forgotten while this waited
     if (needsPassword()) {
         callback(result(1, tr("The git password is needed")));

@@ -132,11 +132,13 @@ Page {
         property bool scrolled
 
         anchors.fill: parent
-        model: entries
+        model: app.deleting ? null : entries
         onMovementStarted: scrolled = true
         onMovementEnded: scrolled = !atYBeginning
 
         header: Column {
+            // A change made now would be deleted too
+            enabled: !app.deleting
             width: listView.width
             onHeightChanged: {
                 if (!listView.scrolled && !menu.active)
@@ -198,6 +200,7 @@ Page {
         PullDownMenu {
             id: menu
 
+            visible: !app.deleting
             busy: git.busy || git.syncing || pgp.busy
 
             MenuItem {
@@ -306,10 +309,12 @@ Page {
 
         ViewPlaceholder {
             enabled: listView.count === 0
-            text: !store.initialized && page.isRoot
+            text: app.deleting ? qsTr("Deleting")
+                  : !store.initialized && page.isRoot
                   ? app.cloning ? qsTr("Cloning") : git.isRepo ? qsTr("No keys set") : qsTr("No password store")
                   : page.query.length > 0 ? qsTr("No matches") : qsTr("Empty folder")
-            hintText: !store.initialized && page.isRoot
+            hintText: app.deleting ? ""
+                      : !store.initialized && page.isRoot
                       ? app.cloning ? "" : git.isRepo ? qsTr("Pull down to set the keys for this store")
                                                       : qsTr("Pull down to clone one from a git server or create a new one")
                       : page.query.length > 0 ? "" : qsTr("Pull down to add a password")

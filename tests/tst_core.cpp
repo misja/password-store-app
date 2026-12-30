@@ -1147,6 +1147,203 @@ private slots:
         QCOMPARE(git.needsPassword(), forgotten);
     }
 
+    void deleteStore_data()
+    {
+        QTest::addColumn<QString>("state");
+        QTest::newRow("synced") << "synced";
+        QTest::newRow("no repository") << "plain";
+        QTest::newRow("rebase not finished") << "rebase";
+        QTest::newRow("left from last time") << "left";
+        QTest::newRow("change and sync waiting") << "waiting";
+    }
+
+    void deleteStore()
+    {
+        QFETCH(QString, state);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        const QString remote = data.filePath("remote.git");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        if (state == "plain")
+            QVERIFY(QDir(path + "/.git").removeRecursively());
+        if (state == "rebase")
+            QVERIFY(QDir().mkpath(path + "/.git/rebase-merge"));
+        const QString onServer = run(remote, QStringList() << "for-each-ref");
+        QSettings().setValue("used/x", 1);
+        Pgp pgp(data.filePath("keys"));
+        Git git(data.path());
+        setUpGit(git, data.path());
+        PassStore store(path, &pgp, &git);
+        QVERIFY(store.inOwnFolder());
+        if (state == "left")
+            write(data.path(), QStringList() << "store.deleted/a.gpg=old");
+        engine.globalObject().setProperty("synced", QJSValue());
+        if (state == "waiting") {
+            makeServerSlow(data.path(), 1);
+            git.sync(QJSValue());
+            write(path, QStringList() << "b.gpg=new");
+            commit(git, QStringList() << "b.gpg", QJSValue());
+        }
+        QVariantMap r = call(engine, [&](QJSValue cb) {
+            store.deleteStore(cb);
+            git.syncLater(engine.evaluate("(function(r) { synced = r.ok; })"));
+        });
+        QVERIFY2(r.value("ok").toBool() && !r.contains("error"), qPrintable(r.value("error").toString()));
+        QTRY_VERIFY(engine.evaluate("synced === true").toBool());
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(!QFileInfo::exists(Git::deletedPath(path)));
+        QVERIFY(!store.initialized() && !git.isRepo() && !git.unsynced());
+        QCOMPARE(git.remoteUrl(), QString());
+        QVERIFY(!QSettings().contains("used/x"));
+        if (state == "waiting") {
+            run(data.filePath("laptop"), QStringList() << "pull" << "-q");
+            QVERIFY(files(data.filePath("laptop")).contains("a.gpg=base"));
+        } else {
+            QCOMPARE(run(remote, QStringList() << "for-each-ref"), onServer);
+        }
+        r = call(engine, [&](QJSValue cb) { git.clone(remote, cb); });
+        QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        QVERIFY(store.initialized());
+    }
+
+    void deleteStoreRefused()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QStringList content = QStringList() << ".gpg-id=K" << "a.gpg=base";
+        const QString path = data.filePath("store");
+        makeStores(data.path(), content);
+        Pgp pgp(data.filePath("keys"));
+        // In a folder the user chose, with something of theirs next to it
+        write(data.path(), QStringList() << "store.deleted/theirs=x");
+        {
+            Git git(data.path());
+            setUpGit(git, data.path());
+            PassStore store(data.filePath("own"), &pgp, &git);
+            store.setRootPath(path);
+            QVERIFY(!store.inOwnFolder());
+            const QVariantMap r = call(engine, [&](QJSValue cb) { store.deleteStore(cb); });
+            QVERIFY(!r.value("ok").toBool());
+            QCOMPARE(files(path), content);
+            QVERIFY(QFileInfo::exists(data.filePath("store.deleted/theirs")));
+        }
+        // A link to such a folder
+        QVERIFY(QFile::link(path, data.filePath("link")));
+        {
+            Git git(data.path());
+            setUpGit(git, data.path());
+            PassStore store(data.filePath("link"), &pgp, &git);
+            QVERIFY(!store.inOwnFolder());
+            const QVariantMap r = call(engine, [&](QJSValue cb) { store.deleteStore(cb); });
+            QVERIFY(!r.value("ok").toBool());
+            QCOMPARE(files(path), content);
+        }
+        // Can't be moved away
+        QVERIFY(QDir(data.filePath("store.deleted")).removeRecursively());
+        {
+            Git git(data.path());
+            setUpGit(git, data.path());
+            PassStore store(path, &pgp, &git);
+            QVERIFY(QFile::setPermissions(data.path(), QFile::ReadOwner | QFile::ExeOwner));
+            const QVariantMap r = call(engine, [&](QJSValue cb) { store.deleteStore(cb); });
+            QVERIFY(QFile::setPermissions(data.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+            QVERIFY(!r.value("ok").toBool());
+            QVERIFY(git.isRepo());
+            QCOMPARE(files(path), content);
+        }
+    }
+
+    void deleteStoreLeftFiles()
+    {
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString path = data.filePath("store");
+        const QString stuck = Git::deletedPath(path) + "/stuck";
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "stuck/a.gpg=base");
+        Pgp pgp(data.filePath("keys"));
+        {
+            Git git(data.path());
+            setUpGit(git, data.path());
+            PassStore store(path, &pgp, &git);
+            QVERIFY(QFile::setPermissions(path + "/stuck", QFile::ReadOwner | QFile::ExeOwner));
+            const QVariantMap r = call(engine, [&](QJSValue cb) { store.deleteStore(cb); });
+            QVERIFY(QFile::setPermissions(stuck, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+            QVERIFY(r.value("ok").toBool());
+            QVERIFY(!r.value("error").toString().isEmpty());
+            QVERIFY(!QFileInfo::exists(path));
+            QVERIFY(QFileInfo::exists(stuck));
+        }
+        // Gone after the next start
+        Git git(data.path());
+        PassStore store(path, &pgp, &git);
+        QVERIFY(!QFileInfo::exists(Git::deletedPath(path)));
+    }
+
+    void checkServerCopy_data()
+    {
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<QString>("copy");
+        QTest::newRow("no repository") << "plain" << "none";
+        QTest::newRow("no server") << "local" << "none";
+        QTest::newRow("synced") << "synced" << "full";
+        QTest::newRow("never synced") << "never" << "partial";
+        QTest::newRow("commit") << "commit" << "partial";
+        QTest::newRow("uncommitted") << "uncommitted" << "partial";
+        QTest::newRow("no commit yet") << "unborn" << "partial";
+        QTest::newRow("another address") << "moved" << "partial";
+        QTest::newRow("rebase stopped") << "rebase" << "partial";
+        QTest::newRow("being saved") << "saving" << "partial";
+        QTest::newRow("git can't tell") << "broken" << "partial";
+    }
+
+    void checkServerCopy()
+    {
+        QFETCH(QString, state);
+        QFETCH(QString, copy);
+        QTemporaryDir data;
+        QJSEngine engine;
+        JsCallback::setEngine(&engine);
+        const QString store = data.filePath("store");
+        makeStores(data.path(), QStringList() << ".gpg-id=K" << "a.gpg=base");
+        if (state == "plain")
+            QVERIFY(QDir(store + "/.git").removeRecursively());
+        if (state == "local")
+            run(store, QStringList() << "remote" << "remove" << "origin");
+        if (state == "never" || state == "unborn") {
+            QVERIFY(QDir(store + "/.git").removeRecursively());
+            run(store, QStringList() << "init" << "-q");
+            run(store, QStringList() << "remote" << "add" << "origin" << data.filePath("remote.git"));
+            if (state == "never")
+                write(store, QStringList() << "commit");
+        }
+        if (state == "commit" || state == "rebase")
+            change(store, QStringList() << "b.gpg=new");
+        if (state == "rebase")
+            run(store, QStringList() << "checkout" << "-q" << "--detach" << "HEAD~1");
+        if (state == "uncommitted")
+            write(store, QStringList() << "b.gpg=new");
+        if (state == "broken")
+            write(store, QStringList() << ".git/config=[");
+        Git git(data.path());
+        setUpGit(git, data.path());
+        if (state == "moved") {
+            const QVariantMap r = call(engine, [&](QJSValue cb) { git.setRemoteUrl(data.filePath("new.git"), cb); });
+            QVERIFY2(r.value("ok").toBool(), qPrintable(r.value("error").toString()));
+        }
+        if (state == "saving") {
+            git.change([store, this](const Git::Changed &changed) {
+                write(store, QStringList() << "b.gpg=new");
+                changed(QVariantMap{ { "ok", true } }, QStringList() << "b.gpg", "change");
+            }, Git::Callback());
+        }
+        const QVariantMap r = call(engine, [&](QJSValue cb) { git.checkServerCopy(cb); });
+        QCOMPARE(r.value("copy").toString(), copy);
+    }
+
     // The server gets a commit between the fetch and the push
     void serverChangesDuringSync_data()
     {

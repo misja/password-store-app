@@ -120,7 +120,13 @@ public:
     // Commits paths as they are first, so all that change removes is in the
     // history
     void commitAndChange(const QStringList &paths, const Change &change, const Callback &callback);
+    // Deletes the store's folder with its history, after what uses it now.
+    // If ok, error can still say that not all files could be removed: they
+    // are in deletedPath() then.
+    void deleteStore(const Callback &callback);
+    static QString deletedPath(const QString &storePath);
 
+    // Without a repository, pull, push and sync do nothing.
     // All callback results have ok and error. Pull and sync also name
     // the entries that conflicted: keptBoth were changed on both sides, and
     // notDeleted were deleted on one side but changed on the other. When a
@@ -135,6 +141,9 @@ public:
     // Syncs after a change. Does nothing, callback included, if a sync is
     // waiting to start already; one that is running may have missed the change.
     Q_INVOKABLE void syncLater(QJSValue callback);
+    // Whether the server has all that is in the store, as far as known.
+    // Result: copy is "none", "partial" or "full"
+    Q_INVOKABLE void checkServerCopy(QJSValue callback);
     // Result: entries [{hash, author, time, message}]
     Q_INVOKABLE void log(QJSValue callback);
     // When a file with the content of blob was first committed. Result: time

@@ -20,6 +20,7 @@ class PassStore : public QObject
     Q_OBJECT
     Q_PROPERTY(QString rootPath READ rootPath WRITE setRootPath NOTIFY rootPathChanged)
     Q_PROPERTY(QString defaultRootPath READ defaultRootPath CONSTANT)
+    Q_PROPERTY(bool inOwnFolder READ inOwnFolder NOTIFY changed)
     Q_PROPERTY(bool initialized READ initialized NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     // Entries a conflict left more than one version of
@@ -39,6 +40,8 @@ public:
     QString rootPath() const { return m_rootPath; }
     void setRootPath(const QString &path);
     QString defaultRootPath() const { return m_defaultRootPath; }
+    // Whether the store is in the app's own folder, not in one the user chose
+    bool inOwnFolder() const;
     // True once a .gpg-id exists at the root
     bool initialized() const;
     // Bumped whenever entries change, for views to refresh
@@ -91,6 +94,9 @@ public:
     // Makes the version at path the entry and removes the others. Does
     // nothing if the versions aren't the given ones any more.
     Q_INVOKABLE void chooseVersion(const QString &path, const QVariantList &versions, QJSValue callback);
+    // Deletes the store in the app's own folder, history included. If ok,
+    // error can still say that not all files could be removed.
+    Q_INVOKABLE void deleteStore(QJSValue callback);
     // Writes keyIds to the .gpg-id of dir
     Q_INVOKABLE void init(const QString &dir, const QStringList &keyIds, QJSValue callback);
     Q_INVOKABLE void refresh();

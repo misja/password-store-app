@@ -4,6 +4,8 @@ import Sailfish.Silica 1.0
 Page {
     id: page
 
+    readonly property bool hasStore: store.initialized || git.isRepo
+
     allowedOrientations: Orientation.All
 
     SilicaFlickable {
@@ -157,9 +159,26 @@ Page {
             ButtonLayout {
                 Button {
                     text: qsTr("Set keys for store")
-                    enabled: (pgp.secretKeyCount > 0 || store.initialized) && !app.cloning
+                    enabled: (pgp.secretKeyCount > 0 || store.initialized) && !app.cloning && !app.deleting
                     onClicked: pageStack.push(Qt.resolvedUrl("InitStoreDialog.qml"), { dir: "" })
                 }
+                Button {
+                    text: qsTr("Delete store")
+                    visible: page.hasStore && store.inOwnFolder
+                    enabled: !git.syncing && !app.cloning && !app.deleting
+                    onClicked: pageStack.push(Qt.resolvedUrl("DeleteStoreDialog.qml"))
+                }
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: page.hasStore && !store.inOwnFolder
+                text: qsTr("This store is in a folder you chose. To delete it, delete that folder outside the app. "
+                           + "To use another store, empty \"Store folder\".")
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryHighlightColor
             }
         }
 

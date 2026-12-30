@@ -194,6 +194,22 @@ ApplicationWindow {
         }, passwordDialog)
     }
 
+    property bool deleting
+
+    function deleteStore() {
+        deleting = true
+        coverOtp = null
+        store.deleteStore(function(result) {
+            deleting = false
+            if (result.ok) {
+                setSyncTarget()
+                cloneUrl = ""
+                cloneError = ""
+            }
+            notify(result.error || qsTr("Store deleted"))
+        })
+    }
+
     // Why the last sync, pull or push failed, empty if it didn't
     property string syncError
 
@@ -217,7 +233,7 @@ ApplicationWindow {
 
     function sync() {
         // The cover's button can't be disabled
-        if (git.syncing)
+        if (git.syncing || deleting)
             return
         withGitPassword(function() {
             git.sync(syncResult(qsTr("Synced")))

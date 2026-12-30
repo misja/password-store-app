@@ -18,7 +18,7 @@ Page {
             MenuItem {
                 text: qsTr("Create git repository")
                 visible: !git.isRepo
-                enabled: !app.cloning
+                enabled: !app.cloning && !app.deleting
                 onClicked: app.withAuthor(function() { git.init(app.gitResult(qsTr("Git repository created"))) })
             }
             MenuItem {
