@@ -233,10 +233,37 @@ ApplicationWindow {
 
     function sync() {
         // The cover's button can't be disabled
-        if (git.syncing || deleting)
-            return
+        if (!git.syncing && !deleting)
+            startSync()
+    }
+
+    function startSync() {
         withGitPassword(function() {
             git.sync(syncResult(qsTr("Synced")))
+        })
+    }
+
+    // page is where the user changed it
+    function setServer(url, page) {
+        if (url === git.remoteUrl)
+            return
+        // How to log in may not be set up yet
+        var first = git.remoteUrl.length === 0
+        git.setRemoteUrl(url, function(result) {
+            if (!result.ok || first) {
+                notify(result.error || qsTr("Address saved"))
+                return
+            }
+            // Asks for a password only where the user is still busy with the
+            // server, the first page asks for it too
+            if (git.needsPassword) {
+                pageStack.completeAnimation()
+                if (pageStack.currentPage !== page)
+                    return
+            }
+            // Shows whether the store can go to that server. Not sync(),
+            // git.syncing is still true here.
+            startSync()
         })
     }
 

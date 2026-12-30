@@ -33,7 +33,7 @@ Column {
         x: Theme.horizontalPageMargin
         width: parent.width - 2 * Theme.horizontalPageMargin
         visible: appSettings.gitAuth === "password"
-        text: qsTr("The password is asked for when needed. For ssh, put the user in the URL.")
+        text: qsTr("The password is asked for when needed. For ssh, put the user in the address.")
         wrapMode: Text.Wrap
         font.pixelSize: Theme.fontSizeExtraSmall
         color: Theme.secondaryHighlightColor

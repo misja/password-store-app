@@ -29,7 +29,7 @@ Page {
 
             ValueButton {
                 label: qsTr("Git server")
-                value: git.isRepo ? (git.remoteUrlDisplay || qsTr("No remote")) : qsTr("Not used")
+                value: git.isRepo ? (git.remoteUrlDisplay || qsTr("No address")) : qsTr("Not used")
                 onClicked: pageStack.push(Qt.resolvedUrl("GitPage.qml"))
             }
 

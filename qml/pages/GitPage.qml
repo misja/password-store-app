@@ -74,31 +74,15 @@ Page {
                 color: Theme.errorColor
             }
 
-            TextField {
-                id: urlField
-
-                width: parent.width
+            ValueButton {
                 visible: git.isRepo
-                label: qsTr("Remote URL, enter to save")
-                placeholderText: qsTr("Remote URL")
-                text: git.remoteUrl
-                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                EnterKey.enabled: text.trim().length > 0
-                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
-                EnterKey.onClicked: {
-                    focus = false
-                    git.setRemoteUrl(text.trim(), app.gitResult(qsTr("Remote saved")))
+                enabled: !git.syncing
+                label: qsTr("Address")
+                value: git.remoteUrlDisplay || qsTr("None")
+                onClicked: {
+                    var dialog = pageStack.push(Qt.resolvedUrl("GitServerDialog.qml"))
+                    dialog.accepted.connect(function() { app.setServer(dialog.url, page) })
                 }
-            }
-
-            Label {
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                visible: urlField.visible
-                text: qsTr("The server this store syncs with. A new one has to be empty or have the same store.")
-                wrapMode: Text.Wrap
-                font.pixelSize: Theme.fontSizeExtraSmall
-                color: Theme.secondaryHighlightColor
             }
 
             GitAuthSettings { }

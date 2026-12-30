@@ -54,7 +54,7 @@ Dialog {
 
                 width: parent.width
                 text: app.cloneUrl
-                label: qsTr("Repository URL")
+                label: qsTr("Address")
                 placeholderText: "git@example.com:me/password-store.git"
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 EnterKey.iconSource: "image://theme/icon-m-enter-close"
