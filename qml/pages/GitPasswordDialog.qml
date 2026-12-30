@@ -6,35 +6,45 @@ Dialog {
 
     property alias password: passwordField.text
 
+    allowedOrientations: Orientation.All
     canAccept: password.length > 0
 
-    Column {
-        width: parent.width
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: column.height + Theme.paddingLarge
 
-        DialogHeader {
-            title: qsTr("Git server password")
-            acceptText: qsTr("Connect")
-        }
-
-        PasswordField {
-            id: passwordField
+        Column {
+            id: column
 
             width: parent.width
-            focus: true
-            label: appSettings.gitUsername.length > 0 ? qsTr("Password for %1").arg(appSettings.gitUsername)
-                                                      : qsTr("Password or access token")
-            placeholderText: qsTr("Password")
-            EnterKey.enabled: text.length > 0
-            EnterKey.iconSource: "image://theme/icon-m-enter-accept"
-            EnterKey.onClicked: dialog.accept()
+
+            DialogHeader {
+                title: qsTr("Git server password")
+                acceptText: qsTr("Connect")
+            }
+
+            PasswordField {
+                id: passwordField
+
+                width: parent.width
+                focus: true
+                label: appSettings.gitUsername.length > 0 ? qsTr("Password for %1").arg(appSettings.gitUsername)
+                                                          : qsTr("Password or access token")
+                placeholderText: qsTr("Password")
+                EnterKey.enabled: text.length > 0
+                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                EnterKey.onClicked: dialog.accept()
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: qsTr("Kept in memory until the app closes")
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryHighlightColor
+            }
         }
 
-        Label {
-            x: Theme.horizontalPageMargin
-            width: parent.width - 2 * Theme.horizontalPageMargin
-            text: qsTr("Kept in memory until the app closes")
-            font.pixelSize: Theme.fontSizeExtraSmall
-            color: Theme.secondaryHighlightColor
-        }
+        VerticalScrollDecorator { }
     }
 }

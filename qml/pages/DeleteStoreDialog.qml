@@ -8,6 +8,7 @@ Dialog {
     // empty until that is known
     property string copy
 
+    allowedOrientations: Orientation.All
     canAccept: copy.length > 0
     acceptDestination: app.rootPage
     acceptDestinationAction: PageStackAction.Pop

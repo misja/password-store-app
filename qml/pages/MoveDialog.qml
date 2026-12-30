@@ -17,43 +17,53 @@ Dialog {
         return error
     }
 
+    allowedOrientations: Orientation.All
     canAccept: pathError.length === 0 && newPath !== path
 
     onAccepted: app.move(path, newPath, blob, entryPage)
 
-    Column {
-        width: parent.width
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: column.height + Theme.paddingLarge
 
-        DialogHeader {
-            title: dialog.isFolder ? qsTr("Move folder") : qsTr("Move password")
-            acceptText: qsTr("Move")
-        }
-
-        TextField {
-            id: nameField
+        Column {
+            id: column
 
             width: parent.width
-            label: qsTr("Name")
-            placeholderText: label
-            errorHighlight: dialog.pathError.length > 0
-            description: dialog.pathError
-            text: store.nameOf(dialog.path)
-            inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-            EnterKey.iconSource: "image://theme/icon-m-enter-close"
-            EnterKey.onClicked: focus = false
-        }
 
-        ValueButton {
-            id: folderBox
+            DialogHeader {
+                title: dialog.isFolder ? qsTr("Move folder") : qsTr("Move password")
+                acceptText: qsTr("Move")
+            }
 
-            property string folder: store.folderOf(dialog.path)
+            TextField {
+                id: nameField
 
-            label: qsTr("Folder")
-            value: folder.length > 0 ? folder : qsTr("Store root")
-            onClicked: {
-                var picker = pageStack.push(Qt.resolvedUrl("FolderPickerPage.qml"), { exclude: dialog.isFolder ? dialog.path : "" })
-                picker.selected.connect(function(folder) { folderBox.folder = folder })
+                width: parent.width
+                label: qsTr("Name")
+                placeholderText: label
+                errorHighlight: dialog.pathError.length > 0
+                description: dialog.pathError
+                text: store.nameOf(dialog.path)
+                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                EnterKey.iconSource: "image://theme/icon-m-enter-close"
+                EnterKey.onClicked: focus = false
+            }
+
+            ValueButton {
+                id: folderBox
+
+                property string folder: store.folderOf(dialog.path)
+
+                label: qsTr("Folder")
+                value: folder.length > 0 ? folder : qsTr("Store root")
+                onClicked: {
+                    var picker = pageStack.push(Qt.resolvedUrl("FolderPickerPage.qml"), { exclude: dialog.isFolder ? dialog.path : "" })
+                    picker.selected.connect(function(folder) { folderBox.folder = folder })
+                }
             }
         }
+
+        VerticalScrollDecorator { }
     }
 }

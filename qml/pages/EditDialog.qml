@@ -27,6 +27,7 @@ Dialog {
         return error
     }
 
+    allowedOrientations: Orientation.All
     canAccept: pathError.length === 0
 
     // Puts uri in place of the one-time code line, or adds it

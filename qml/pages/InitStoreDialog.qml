@@ -63,6 +63,7 @@ Dialog {
             select(own[0], true)
     }
 
+    allowedOrientations: Orientation.All
     canAccept: ids.length > 0 && authorFields.complete
 
     onIdsChanged: {

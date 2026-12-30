@@ -10,47 +10,57 @@ Dialog {
     property bool remembered: true
     property alias passphrase: passphraseField.text
 
+    allowedOrientations: Orientation.All
     canAccept: passphrase.length > 0
 
-    Column {
-        width: parent.width
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: column.height + Theme.paddingLarge
 
-        DialogHeader {
-            title: dialog.headerTitle
-            acceptText: qsTr("Unlock")
-        }
-
-        Label {
-            x: Theme.horizontalPageMargin
-            width: parent.width - 2 * Theme.horizontalPageMargin
-            text: dialog.keyName.length > 0 ? dialog.keyName : qsTr("OpenPGP key")
-            wrapMode: Text.Wrap
-            color: Theme.highlightColor
-        }
-
-        PasswordField {
-            id: passphraseField
+        Column {
+            id: column
 
             width: parent.width
-            focus: true
-            label: qsTr("Passphrase")
-            placeholderText: label
-            errorHighlight: dialog.errorText.length > 0 && text.length === 0
-            description: errorHighlight ? dialog.errorText : ""
-            EnterKey.enabled: text.length > 0
-            EnterKey.iconSource: "image://theme/icon-m-enter-accept"
-            EnterKey.onClicked: dialog.accept()
+
+            DialogHeader {
+                title: dialog.headerTitle
+                acceptText: qsTr("Unlock")
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: dialog.keyName.length > 0 ? dialog.keyName : qsTr("OpenPGP key")
+                wrapMode: Text.Wrap
+                color: Theme.highlightColor
+            }
+
+            PasswordField {
+                id: passphraseField
+
+                width: parent.width
+                focus: true
+                label: qsTr("Passphrase")
+                placeholderText: label
+                errorHighlight: dialog.errorText.length > 0 && text.length === 0
+                description: errorHighlight ? dialog.errorText : ""
+                EnterKey.enabled: text.length > 0
+                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                EnterKey.onClicked: dialog.accept()
+            }
+
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                visible: dialog.remembered
+                text: appSettings.passphraseTimeout > 0
+                      ? qsTr("Remembered for %n minute(s)", "", appSettings.passphraseTimeout)
+                      : qsTr("Remembered until the app closes")
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryHighlightColor
+            }
         }
 
-        Label {
-            x: Theme.horizontalPageMargin
-            width: parent.width - 2 * Theme.horizontalPageMargin
-            visible: dialog.remembered
-            text: appSettings.passphraseTimeout > 0
-                  ? qsTr("Remembered for %n minute(s)", "", appSettings.passphraseTimeout)
-                  : qsTr("Remembered until the app closes")
-            font.pixelSize: Theme.fontSizeExtraSmall
-            color: Theme.secondaryHighlightColor
-        }
+        VerticalScrollDecorator { }
     }
 }

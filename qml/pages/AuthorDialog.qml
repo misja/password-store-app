@@ -3,6 +3,7 @@ import Sailfish.Silica 1.0
 import "../components"
 
 Dialog {
+    allowedOrientations: Orientation.All
     canAccept: authorFields.complete
 
     Component.onCompleted: authorFields.edit()

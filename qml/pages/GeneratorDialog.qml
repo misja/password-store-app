@@ -14,6 +14,7 @@ Dialog {
                                      lowerSwitch.checked, symbolsSwitch.checked, ambiguousSwitch.checked)
     }
 
+    allowedOrientations: Orientation.All
     canAccept: password.length > 0
     Component.onCompleted: {
         ready = true

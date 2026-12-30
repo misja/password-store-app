@@ -7,6 +7,7 @@ Dialog {
 
     readonly property bool missingKey: appSettings.gitAuth === "ssh-key" && !git.hasSshKey
 
+    allowedOrientations: Orientation.All
     canAccept: urlField.text.trim().length > 0 && git.available && !missingKey && authorFields.complete
 
     // Not bindings, these change while the dialog closes

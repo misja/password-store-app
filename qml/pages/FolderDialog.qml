@@ -13,6 +13,7 @@ Dialog {
         return error
     }
 
+    allowedOrientations: Orientation.All
     canAccept: pathError.length === 0
     onAccepted: {
         store.createFolder(newPath, function(result) {
@@ -21,27 +22,36 @@ Dialog {
         })
     }
 
-    Column {
-        width: parent.width
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: column.height + Theme.paddingLarge
 
-        DialogHeader {
-            title: qsTr("New folder")
-            acceptText: qsTr("Create")
-        }
-
-        TextField {
-            id: nameField
+        Column {
+            id: column
 
             width: parent.width
-            focus: true
-            label: dialog.dir.length > 0 ? qsTr("Folder in %1").arg(dialog.dir) : qsTr("Folder")
-            placeholderText: qsTr("Name")
-            errorHighlight: dialog.pathError.length > 0 && text.length > 0
-            description: errorHighlight ? dialog.pathError : ""
-            inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-            EnterKey.enabled: dialog.canAccept
-            EnterKey.iconSource: "image://theme/icon-m-enter-accept"
-            EnterKey.onClicked: dialog.accept()
+
+            DialogHeader {
+                title: qsTr("New folder")
+                acceptText: qsTr("Create")
+            }
+
+            TextField {
+                id: nameField
+
+                width: parent.width
+                focus: true
+                label: dialog.dir.length > 0 ? qsTr("Folder in %1").arg(dialog.dir) : qsTr("Folder")
+                placeholderText: qsTr("Name")
+                errorHighlight: dialog.pathError.length > 0 && text.length > 0
+                description: errorHighlight ? dialog.pathError : ""
+                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                EnterKey.enabled: dialog.canAccept
+                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                EnterKey.onClicked: dialog.accept()
+            }
         }
+
+        VerticalScrollDecorator { }
     }
 }

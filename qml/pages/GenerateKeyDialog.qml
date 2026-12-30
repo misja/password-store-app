@@ -8,6 +8,7 @@ Dialog {
                                      ? nameField.text.trim() + " <" + emailField.text.trim() + ">"
                                      : nameField.text.trim()
 
+    allowedOrientations: Orientation.All
     canAccept: nameField.text.trim().length > 0 && passphraseField.text === repeatField.text
 
     onAccepted: {

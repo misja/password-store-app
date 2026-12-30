@@ -6,6 +6,7 @@ Dialog {
 
     readonly property string url: urlField.text.trim()
 
+    allowedOrientations: Orientation.All
     canAccept: url.length > 0
 
     SilicaFlickable {
