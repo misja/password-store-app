@@ -119,7 +119,11 @@ CoverBackground {
         }
         CoverAction {
             iconSource: "image://theme/icon-cover-sync"
-            onTriggered: app.sync()
+            onTriggered: {
+                if (git.needsPassword && !git.syncing)
+                    app.activate()
+                app.sync()
+            }
         }
     }
 

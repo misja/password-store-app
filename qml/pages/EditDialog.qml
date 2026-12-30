@@ -136,7 +136,6 @@ Dialog {
                         var generator = pageStack.push(Qt.resolvedUrl("GeneratorDialog.qml"))
                         generator.accepted.connect(function() {
                             passwordField.text = generator.password
-                            passwordField.echoMode = TextInput.Normal
                         })
                     }
                 }
